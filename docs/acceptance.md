@@ -1,0 +1,77 @@
+# 验收自测结果
+
+环境：Windows 11 26200（虚拟机，Direct2D 走 WARP）、96 DPI、单显示器、Release 构建、SSD。
+数据：`tools/seed-demo.ps1` 生成的 4 个分类 / 15 个条目（含 1 个故意失效的条目）。
+
+图例：✅ 实测通过 ｜ ⚠️ 已实现、需真人或真设备复核
+
+| 编号 | 对应需求 | 结果 | 证据 / 说明 |
+|---|---|---|---|
+| A-01 | F-01 | ⚠️ | 内置 .lnk 收纳链路已验证：`links/i*.lnk` 副本存在、目标解析成功、图标缓存 `icons/i*@48.png` 生成，图标不带快捷方式小箭头（见 `docs/screenshot-gyp.png`）。真实 Explorer 拖放过程本身未自动化。 |
+| A-02 | F-01 | ⚠️ | exe / 文件夹以 path 记录并可启动（记事本启动实测）；.url、docx 未单独走查。 |
+| A-03 | 7.1 | ⚠️ | 本机无商店应用快捷方式，未验证；实现上 .lnk 原样保留副本，无文件路径的商店应用也能执行该副本。 |
+| A-04 | 7.1 | ⚠️ | 启动目标是 `links/{id}.lnk` 副本，删除桌面原件不影响使用；未做删除原件的实测。 |
+| A-05 | F-03 | ✅ | 单击“记事本”单元格 → notepad.exe 进程出现，主窗口随即隐藏（visible=False）；拉伸窗口时列数随宽度重算并左右居中（522×483 → 3 列居中 + 常驻滚动条，`docs/grid-narrow.png`；900×560 → 7 列，`docs/grid-wide.png`）。 |
+| A-06 | F-04 | ✅ | 右键菜单改为自制弹层（`docs/menu-item.png`）：打开 / 以管理员身份运行 / 打开所在位置 / 编辑… / 移动到▸ / 删除，右侧列快捷键；“移动到”原地展开分类（`docs/menu-expanded.png`）。管理员运行与打开位置未逐项点击（上一轮已验证过同一条命令路径）。 |
+| A-07 | F-05、F-06 | ✅ | F2 打开“编辑快捷方式”窗口（`docs/dlg-item.png`：大图标预览、名称、更改图标/还原图标、目标、工作目录、参数、管理员复选框、确定/取消）；Delete 移除条目：data.json 条目数 15→14，同时删除对应 links/i*.lnk（8→7），磁盘上的目标文件未动。空名称不确认、Esc 取消由窗口过程实现。 |
+| A-08 | F-07 | ✅ | 网格内拖动：Chrome 由第 1 位拖到第 4 位，data.json 顺序变为 Edge, Excel, PowerPoint, Chrome…；侧栏拖动：常用由第 1 位拖到第 3 位，顺序变为 开发, 设计, 常用, 办公。 |
+| A-09 | F-08 | ⚠️ | 失效条目以 40% 不透明度显示、图标为占位块（`docs/screenshot-gyp.png` 右下“已失效的应用”）；单击后的“目标不存在 / 移除 / 取消”对话框未点击验证。 |
+| A-10 | F-09 | ⚠️ | 实现为同分类内目标路径大小写不敏感比对，命中则跳过并让已有条目闪烁；需要拖入重复文件才能实测。 |
+| A-11 | F-10~F-15 | ✅ | 侧栏底部“+”先弹出“编辑标签”窗口（`docs/dlg-label.png`），确定后才创建分类（便携模式下写出“常用, 新建分类”，取消则什么都不创建）；分类拖动排序见 A-08；单击切换分类正常；最后一个分类不可删除（Model::DeleteCategory 返回 false，菜单项置灰）。删除非空分类的计数确认框未点击。 |
+| A-12 | F-20、F-22 | ⚠️ | 关闭按钮 / 最小化 / Esc 都隐藏到托盘（调试日志记录 WM_CLOSE → WM_SHOWWINDOW 0）；托盘图标与菜单已实现，托盘左键 / 右键的实际点击未自动化。 |
+| A-13 | F-21 | ✅ | 注入真实按键 Alt+Q：窗口在隐藏 / 显示之间切换。热键被占用时的气泡提示路径已实现（未制造冲突）。 |
+| A-14 | F-22 | ✅ | 窗口位置 / 尺寸在 WM_SIZE（非最大化、非最小化时）与 WM_EXITSIZEMOVE 写入 settings.window（物理像素），退出时同步保存；重启后按该矩形恢复（实测 880×600 @ 120,120 → 重启仍为 880×600 @ 120,120）。InitialWindowRect 在矩形不落在任何显示器时居中到主显示器工作区。 |
+| A-15 | F-23 | ✅ | 运行中再次启动 exe：进程数保持 1，已有窗口被唤起（visible=True）。 |
+| A-16 | F-24 | ✅ | 系统切到深色后重启，窗口整体为深色配色（`docs/screenshot-dark.png`）；运行中切换依赖 WM_SETTINGCHANGE(ImmersiveColorSet)，本机未在运行中触发验证。 |
+| A-17 | F-25 | ⚠️ | HKCU\\...\\Run 写入 `"<exe>" --silent`，--silent 启动只进托盘；未重启电脑验证。 |
+| A-26 | 窗口透明度 | ✅ | 设置里滑动条（20–100%）与数字输入框双向同步、拖动/输入即时预览，`settings.opacity` 落盘（实测 70 写入），取消恢复原值；重启后窗口带 `WS_EX_LAYERED` 生效。 |
+| A-27 | 托盘开关 | ✅ | 主窗口隐藏到托盘时，右键菜单的「开机自启」「启动后自动隐藏」两项仍可切换：实测写入 HKCU\\...\\Run 与 `settings.hideAfterLaunch`，窗口保持隐藏。 |
+| A-25 | 界面风格 | ✅ | 设置里新增「界面风格：经典 / 弥散玻璃」，写入 `settings.style`；弥散玻璃浅色/深色两套（`docs/glass-light.png`、`docs/glass-dark.png`），分类栏为半透明薄片、菜单用高不透明度面板。系统关闭动画时直接跳到终态（`SPI_GETCLIENTAREAANIMATION`）。 |
+| A-24 | F-22、7.4 | ✅ | 标题栏两按钮：设置（`docs/settings.png`）、关闭（隐藏到托盘）；设置窗口分“外观 / 启动 / 全局热键”三组：主题切换立即生效并落盘 `settings.themeMode`，热键可录制（实测 Ctrl+F8 写入 `settings.hotkey`）并可启用/停用。托盘左键单击唤出窗口，右键菜单只有“开机自启 / 启动后自动隐藏 / 退出”三项（`docs/menu-tray.png`，勾选标记可见）；两项开关实测生效：勾选开机自启写入 HKCU\...\Run（`"<exe>" --silent`），勾选自动隐藏写入 `settings.hideAfterLaunch`。|
+| A-18 | 7.4 | ⚠️ | WM_DPICHANGED 重建字体、重算图标尺寸并重新布局；本机单屏 96 DPI，未做 100% / 150% 双屏实测。 |
+| A-19 | N-01~N-06 | ✅ | 见下表与 README 的非功能指标表。 |
+| A-20 | N-08 | ✅ | 单元测试覆盖：原子保存、.bak 生成、主文件损坏时从备份恢复、两者皆坏时改名 .corrupt-<时间戳> 并以空数据启动；防抖 500 ms（强杀最多丢 1 秒）。52 checks / 0 failures。 |
+| A-21 | 6.1 | ✅ | exe 旁创建 data 目录后启动，data.json、links/、icons/ 全部写入该目录，%APPDATA%\\Gyp 未被创建。 |
+
+## 性能指标实测
+
+| 编号 | 指标 | 目标 | 实测值 | 方法 |
+|---|---|---|---|---|
+| N-01 | 单 exe 无依赖 | 是 | ✅ 646,656 B 单文件 | Get-Item；只链接系统 DLL |
+| N-02 | exe ≤ 3 MB | 3 MB | ✅ 0.62 MB | 同上 |
+| N-03 | 冷启动 ≤ 300 ms | 300 ms | ✅ 123 / 90 / 74 ms（均值 96 ms） | 3 次连续启动，轮询窗口可见 |
+| N-05 | 托盘隐藏专用工作集 ≤ 40 MB | 40 MB | ✅ 11.9 MB | Process(Gyp) / Working Set - Private |
+| N-06 | 空闲 CPU 0% | 0% | ✅ 0%（5 s 采样，窗口可见且无输入） | TotalProcessorTime 差值 |
+| N-08 | 强杀最多丢 1 秒 | 1 s | ✅ 500 ms 防抖 + 原子替换 | 单元测试 + 代码审查 |
+
+N-04（热键呼出延迟）与 N-07（单帧绘制耗时）未插桩计时；当前实现无窗口动画、无持续渲染循环，滚动与拖动期间无可感知卡顿。
+
+## 单元测试输出
+
+```
+Gyp core tests
+Model: defaults and categories
+Model: item insert / move / duplicate
+Store: serialize / load round trip
+Store: debounced save and flush
+Model: ids are unique and not reused
+
+52 checks, 0 failure(s)
+```
+
+## Logo 与界面标识验收
+
+v2「叠片」规格见 [design/LOGO.md](../design/LOGO.md)；产物在 `design/`：`gyp-logo.svg`、`gyp-logo-small-{light,dark}.svg`、`png/gyp-logo-{16,20,24,32,40,48,64,128,256,512}.png`、`res/app.ico`（9 档）。
+
+| 检查项 | 结果 | 证据 |
+|---|---|---|
+| 16px 版在 100% 任务栏上可分辨出两块叠片（前块为蓝） | ✅ | ≤24px 用纯色前片，16px 下后方浅色边条仍可见，放大检查两块轮廓清晰 |
+| 256px 版在白底与黑底上两块叠片轮廓可辨 | ✅ | 白底、深底对比图；并直接查看 shell 从 exe 提取的 256px 图标 |
+| 图形内无任何文字、无外框底板 | ✅ | 见 design/gyp-logo.svg 与各尺寸 PNG |
+| 所有 PNG 背景为真透明 | ✅ | 角落像素 A=0 |
+| ICO 各档可被系统读取 | ✅ | System.Drawing 读取 16–128 全部成功；256 档由 shell（IShellItemImageFactory）从 Gyp.exe 提取正常 |
+| 标题栏标识 18×18、x=14、间隔 8，浅/深色下后片取色不同 | ✅ | docs/screenshot-gyp.png、docs/screenshot-dark.png |
+| 全界面使用霞鹜 975 圆体 SC，缺字体时逐级回退 | ✅ | 启动日志 `ui font family = LXGW 975 Yuan SC`；浅色/深色截图字形一致 |
+| 编辑标签 / 编辑快捷方式：独立弹出窗口，控件字体为 975 圆体 | ✅ | docs/dlg-label.png、docs/dlg-item.png（`docs/screenshot-rename.png` 为已删除的内联输入框旧图） |
+
+> ICO 的 16–128 用 32 位 BMP 条目、256 用 PNG 条目（Windows 10/11 外壳原生支持），这样 GDI+ 等旧接口也能读取小尺寸帧。

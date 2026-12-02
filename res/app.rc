@@ -1,0 +1,106 @@
+#include <windows.h>
+#include <winres.h>
+#include "app/Resource.h"
+
+#define GYP_ICON_ID 1
+
+GYP_ICON_ID ICON "app.ico"
+
+/* Application manifest: PerMonitorV2 DPI + asInvoker (see section 7.2 / 7.4). */
+1 RT_MANIFEST "app.manifest"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION    1,0,0,0
+ PRODUCTVERSION 1,0,0,0
+ FILEFLAGSMASK  0x3fL
+ FILEFLAGS      0x0L
+ FILEOS         VOS_NT_WINDOWS32
+ FILETYPE       VFT_APP
+ FILESUBTYPE    VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "080404B0"
+        BEGIN
+            VALUE "CompanyName",      "Gyp"
+            VALUE "FileDescription",  "Gyp - shortcut launcher"
+            VALUE "FileVersion",      "1.0.0.0"
+            VALUE "InternalName",     "Gyp"
+            VALUE "LegalCopyright",   "Copyright (C) 2026"
+            VALUE "OriginalFilename", "Gyp.exe"
+            VALUE "ProductName",      "Gyp"
+            VALUE "ProductVersion",   "1.0.0.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x804, 1200
+    END
+END
+
+/* ---------------------------------------------------------------------------
+   Editing dialogs (section 4.3): renaming and shortcut editing happen in
+   separate modal windows instead of inline edit boxes.
+--------------------------------------------------------------------------- */
+IDD_EDIT_LABEL DIALOGEX 0, 0, 190, 62
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "编辑标签"
+FONT 9, "Microsoft YaHei UI", 400, 0, 0x1
+BEGIN
+    LTEXT           "名称", IDC_LABEL_CAPTION, 10, 9, 40, 9
+    EDITTEXT        IDC_LABEL_NAME, 10, 21, 170, 12, ES_AUTOHSCROLL
+    DEFPUSHBUTTON   "确定", IDOK, 76, 42, 50, 14
+    PUSHBUTTON      "取消", IDCANCEL, 132, 42, 48, 14
+END
+
+IDD_EDIT_ITEM DIALOGEX 0, 0, 286, 194
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "编辑快捷方式"
+FONT 9, "Microsoft YaHei UI", 400, 0, 0x1
+BEGIN
+    CONTROL         "", IDC_ITEM_ICON, "Static", SS_ICON | WS_CHILD, 10, 8, 40, 40
+    EDITTEXT        IDC_ITEM_NAME, 56, 12, 220, 12, ES_AUTOHSCROLL
+    PUSHBUTTON      "更改图标", IDC_ITEM_ICON_PICK, 56, 30, 48, 12
+    PUSHBUTTON      "还原图标", IDC_ITEM_ICON_RESET, 108, 30, 48, 12
+    LTEXT           "", IDC_ITEM_HINT, 56, 46, 220, 17, SS_LEFT | SS_NOPREFIX
+    LTEXT           "目标", IDC_ITEM_TARGET_CAPTION, 10, 69, 30, 8
+    PUSHBUTTON      "选择文件…", IDC_ITEM_BROWSE_FILE, 216, 66, 60, 12
+    EDITTEXT        IDC_ITEM_TARGET, 10, 79, 266, 12, ES_AUTOHSCROLL
+    LTEXT           "工作目录", IDC_ITEM_DIR_CAPTION, 10, 98, 50, 8
+    PUSHBUTTON      "选择文件夹…", IDC_ITEM_BROWSE_DIR, 206, 95, 70, 12
+    EDITTEXT        IDC_ITEM_WORKDIR, 10, 108, 266, 12, ES_AUTOHSCROLL
+    LTEXT           "参数", IDC_ITEM_ARGS_CAPTION, 10, 127, 30, 8
+    EDITTEXT        IDC_ITEM_ARGS, 10, 137, 266, 12, ES_AUTOHSCROLL
+    CONTROL         "优先以管理员权限运行", IDC_ITEM_ADMIN, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 10, 157, 170, 10
+    DEFPUSHBUTTON   "确定", IDOK, 168, 177, 50, 14
+    PUSHBUTTON      "取消", IDCANCEL, 226, 177, 50, 14
+END
+
+IDD_SETTINGS DIALOGEX 0, 0, 236, 258
+STYLE DS_SETFONT | DS_MODALFRAME | DS_CENTER | WS_POPUP | WS_CAPTION | WS_SYSMENU
+CAPTION "设置"
+FONT 9, "Microsoft YaHei UI", 400, 0, 0x1
+BEGIN
+    GROUPBOX        "外观", IDC_STATIC, 8, 6, 220, 44
+    CONTROL         "跟随系统", IDC_SET_THEME_SYSTEM, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 20, 20, 60, 10
+    CONTROL         "浅色", IDC_SET_THEME_LIGHT, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 90, 20, 44, 10
+    CONTROL         "深色", IDC_SET_THEME_DARK, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 146, 20, 44, 10
+    LTEXT           "更改后立即生效，并会记住下次启动。", IDC_STATIC, 20, 36, 200, 9, SS_LEFT | SS_NOPREFIX
+    GROUPBOX        "界面风格", IDC_STATIC, 8, 56, 220, 34
+    CONTROL         "经典", IDC_SET_STYLE_CLASSIC, "Button", BS_AUTORADIOBUTTON | WS_GROUP | WS_TABSTOP, 20, 70, 44, 10
+    CONTROL         "弥散玻璃", IDC_SET_STYLE_GLASS, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 76, 70, 60, 10
+    CONTROL         "冰浅紫", IDC_SET_STYLE_LAVENDER, "Button", BS_AUTORADIOBUTTON | WS_TABSTOP, 142, 70, 60, 10
+    GROUPBOX        "启动", IDC_STATIC, 8, 96, 220, 42
+    CONTROL         "开机自启", IDC_SET_AUTOSTART, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 110, 90, 10
+    CONTROL         "启动后自动隐藏到托盘", IDC_SET_HIDE, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 126, 150, 10
+    GROUPBOX        "全局热键", IDC_STATIC, 8, 144, 220, 46
+    CONTROL         "启用", IDC_SET_HOTKEY_ON, "Button", BS_AUTOCHECKBOX | WS_TABSTOP, 20, 158, 44, 10
+    EDITTEXT        IDC_SET_HOTKEY, 20, 172, 110, 12, ES_CENTER
+    LTEXT           "按下组合键", IDC_STATIC, 136, 174, 88, 9, SS_LEFT | SS_NOPREFIX
+    GROUPBOX        "窗口透明度", IDC_STATIC, 8, 196, 220, 40
+    CONTROL         "", IDC_SET_OPACITY, "Static", SS_NOTIFY | SS_LEFT | WS_TABSTOP, 18, 204, 150, 24
+    EDITTEXT        IDC_SET_OPACITY_VALUE, 176, 210, 30, 12, ES_CENTER | ES_NUMBER
+    LTEXT           "%", IDC_STATIC, 210, 211, 12, 9, SS_LEFT | SS_NOPREFIX
+    DEFPUSHBUTTON   "确定", IDOK, 120, 240, 50, 14
+    PUSHBUTTON      "取消", IDCANCEL, 178, 240, 50, 14
+END

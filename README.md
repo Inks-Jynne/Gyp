@@ -1,2 +1,133 @@
 # Gyp
-Windows 桌面快捷方式收纳启动板：玻璃质感自绘界面，分类拖拽排序，四套主题，单文件 exe 免安装。A Windows shortcut launcher with a hand-drawn glass UI, drag-to-reorder categories, four themes. Single portable exe, no runtime.
+
+Windows 桌面快捷方式收纳启动板：把散落在桌面、开始菜单和文件夹里的快捷方式收进一个自绘的小窗口，按分类摆放，一键启动。
+
+C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI 框架 · 单个 exe、无运行库依赖。
+
+![冰果冻主题](docs/compare-jelly.png)
+
+## 特性
+
+**收纳与启动**
+
+- 把 `.lnk` / `.exe` / 文件 / 文件夹 / `.url` 拖进窗口即可添加，拖到左侧分类名上则加入该分类；也可以右键空白处「添加文件 / 添加文件夹」。
+- 单击条目启动；可设置启动后自动隐藏窗口。管理员启动、打开所在位置都在右键菜单里。
+- 图标从目标文件里取（`.lnk` 会解析到真实目标，不带快捷方式小箭头），48 DIP 显示、两行文件名、超长中间省略。
+
+**分类**
+
+- 左侧分类栏，底部 `＋` 新建，右键重命名 / 删除。
+- **拖拽排序**：按住分类上下拖，整行浮起跟随鼠标，相邻行让位；靠近侧栏上下边缘会自动滚动；`Esc` 取消。
+- 分类很多时用「移动到…」的独立选择器：限高、可滚动、可输入名称筛选，鼠标和键盘共用一套选中逻辑。
+
+**外观**
+
+- 四款界面风格：**经典 / 冰玻璃 / 冰浅紫 / 冰果冻**，与「跟随系统 / 浅色 / 深色」正交组合。
+- 窗口透明度 20–100% 可调（滑条 + 数字输入），即时预览。
+- 所有弹层（菜单、设置、关于、编辑面板）都是自绘并跟随主题，无系统提示音。
+
+**操作**
+
+- 键盘：方向键选择、`Enter` 启动、`F2` 编辑、`Delete` 移除、`Ctrl+Tab` 切换分类、`Esc` 隐藏。
+- 移除条目后底部出现「已移除 … 撤销」，3 秒内可还原到原分类、原位置。
+- 编辑弹窗在切到别的窗口时**保留草稿**，回来继续改；只有「保存」才提交。
+- 全局热键默认 `Alt+Q` 呼出 / 隐藏，可在设置里录制。
+
+## 界面风格
+
+| 经典 | 冰玻璃 |
+|---|---|
+| ![经典](docs/screenshot-gyp.png) | ![冰玻璃](docs/glass-light.png) |
+
+| 冰浅紫 | 冰果冻 |
+|---|---|
+| ![冰浅紫](docs/compare-lavender.png) | ![冰果冻](docs/jelly-dark.png) |
+
+设置面板（颜色模式 / 界面风格 / 窗口透明度 三行命名控件）：
+
+![设置](docs/jelly-settings.png)
+
+## 快速开始
+
+1. 从 [Releases](../../releases) 下载 `Gyp-<版本>-win64.zip`，解压到任意文件夹。
+2. 双击 `Gyp.exe`。首次启动会自动创建「常用」分类，数据写在 `%APPDATA%\Gyp\data.json`。
+3. 把快捷方式拖进窗口，或右键空白处添加。
+
+不需要安装，不写注册表（除可选的「开机自启」会写一条 `Run` 项），卸载 = 删除 exe 和 `%APPDATA%\Gyp`。
+
+## 构建
+
+前置：**Visual Studio 2022**（“使用 C++ 的桌面开发”工作负载）+ **Windows SDK 10**。
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+cmake --build build --config Release
+# 产物：build\Release\Gyp.exe
+```
+
+核心层单元测试（Model / Store，不依赖 UI）：
+
+```powershell
+cmake --build build --config Release --target GypTests
+ctest --test-dir build -C Release --output-on-failure
+# 75 checks, 0 failures
+```
+
+## 数据与备份
+
+- 主数据：`%APPDATA%\Gyp\data.json`（UTF-8，带版本号）。
+- 每次写入都是**原子替换**：先写 `data.json.tmp`，再 `ReplaceFile`，同时保留 `data.json.bak`；启动时若主文件损坏会回退到备份。
+- `.lnk` 会被复制成 `links/<id>.lnk` 一并保存；图标缓存在 `icons/`。
+- 快捷键、分类、条目、主题、透明度、窗口位置都存在同一个 JSON 里，可直接编辑。
+
+## 快捷键
+
+| 位置 | 按键 | 作用 |
+|---|---|---|
+| 主窗口 | `↑ ↓ ← →` | 在网格中移动选择 |
+| 主窗口 | `Enter` | 启动选中条目 |
+| 主窗口 | `F2` | 编辑选中条目 |
+| 主窗口 | `Delete` | 从 Gyp 移除选中条目（可撤销） |
+| 主窗口 | `Ctrl+Z` | 撤销上一次移除 |
+| 主窗口 | `Ctrl+Tab` / `Ctrl+Shift+Tab` | 切换分类 |
+| 主窗口 | `Esc` | 隐藏到托盘 |
+| 全局 | `Alt+Q`（可改） | 呼出 / 隐藏窗口 |
+| 弹窗 | `Tab` / `Shift+Tab` | 在字段与按钮间移动 |
+| 弹窗 | `Space` | 触发当前焦点项 |
+| 弹窗 | `Enter` / `Esc` | 确定 / 取消 |
+
+## 工程结构
+
+单向依赖：`app → ui → core → platform`（下层不认识上层）。
+
+```
+src/
+├─ app/        main.cpp（单实例、消息循环、--silent）、DebugLog
+├─ ui/         MainWindow  Sidebar  Grid  ContextMenu  CategoryPicker
+│              EditPanels  SettingsPanel  AboutBox  Theme  TextFormats  TrayIcon
+├─ core/       Model（分类与条目）Store（JSON 原子写 + 防抖 + 备份恢复）
+│              AppPaths  Types  Utf
+└─ platform/   ShellLink  Launcher  IconLoader  DropTarget  Hotkey  AutoStart
+res/           app.rc  app.manifest（PerMonitorV2 + asInvoker + comctl32 v6）  app.ico
+design/        Logo 矢量源、各尺寸位图
+tools/         make-logo.ps1  seed-demo.ps1  capture.ps1（开发脚本，不参与编译）
+tests/         test_core.cpp
+docs/          截图与验收记录
+```
+
+## 实现要点
+
+- **收纳**：`.lnk` 不是只记目标路径，而是把快捷方式文件本身复制成 `links/{id}.lnk`，之后用 `IShellLinkW + IPersistFile` 读目标（不调 `Resolve`，避免弹“查找目标”）。非 `.lnk` 记为 `path`。
+- **启动**：统一 `ShellExecuteExW`；管理员用 `runas`，用户取消 UAC（`ERROR_CANCELLED`）静默退出。清单声明 `asInvoker`，保证能接收资源管理器拖放。
+- **图标**：两个后台线程 + 内存/磁盘双层缓存；`.lnk` 先 `GetIconLocation`，再 `IShellItemImageFactory`，全失败才回退快捷方式本身。
+- **窗口**：保留 `WS_THICKFRAME|WS_CAPTION`，在 `WM_NCCALCSIZE` 里把客户区扩到整窗（保留系统阴影 / 贴靠 / Win11 圆角），`WM_NCHITTEST` 自定标题与八向缩放。
+- **渲染**：`ID2D1HwndRenderTarget` 只在 `WM_PAINT` 绘制；动效期间 16 ms 定时器驱动，结束即停，空闲 CPU 约 0%。`D2DERR_RECREATE_TARGET` 时整组设备资源重建。
+- **拖放**：`IDropTarget` + `CF_HDROP`，`DragOver` 返回 `DROPEFFECT_LINK`；内部排序不用 OLE，鼠标捕获 + 让位动画。拖拽若异常中断（源窗口关掉、落点被别的窗口抢走），看门狗会在 700 ms 后自动清掉落点提示。
+
+## 更新记录
+
+见 [CHANGELOG.md](CHANGELOG.md)。
+
+## 许可
+
+[MIT](LICENSE)。第三方仅 `nlohmann/json` 单头文件（MIT），见 `third_party/nlohmann/json.hpp`。
