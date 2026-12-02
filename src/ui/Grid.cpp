@@ -1,0 +1,960 @@
+#include "Grid.h"
+
+#include "MainWindow.h"
+#include "app/DebugLog.h"
+#include "core/AppPaths.h"
+
+#include <algorithm>
+#include <cmath>
+#include <iterator>
+
+namespace tb {
+namespace {
+
+constexpr float kCellSize = 96.0f;
+constexpr float kGap = 4.0f;
+constexpr float kPadding = 12.0f;
+constexpr float kIconSize = 48.0f;
+constexpr float kIconTop = 8.0f;
+constexpr float kLabelGap = 4.0f;
+
+Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> Brush(ID2D1RenderTarget* target,
+                                                   const D2D1_COLOR_F& color) {
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    if (target) target->CreateSolidColorBrush(color, &brush);
+    return brush;
+}
+
+float Ease(float value, float target, float dt, float tau) {
+    if (std::fabs(target - value) < 0.4f) return target;
+    const float k = 1.0f - std::exp(-dt / tau);
+    return value + (target - value) * k;
+}
+
+bool PointInRectF(const D2D1_RECT_F& rect, POINT pt) {
+    return static_cast<float>(pt.x) >= rect.left && static_cast<float>(pt.x) <= rect.right &&
+           static_cast<float>(pt.y) >= rect.top && static_cast<float>(pt.y) <= rect.bottom;
+}
+
+} // namespace
+
+void Grid::SetLayoutRect(const D2D1_RECT_F& rect) {
+    const bool changed = rect.left != rect_.left || rect.top != rect_.top ||
+                         rect.right != rect_.right || rect.bottom != rect_.bottom;
+    rect_ = rect;
+    if (changed) {
+        // Column count is derived from the width, so every cached cell position is
+        // stale after a resize. Dropping them makes the next paint lay the grid out
+        // from scratch instead of keeping the pre-resize slots (F-03: 自适应).
+        cellPos_.clear();
+    }
+}
+
+void Grid::OnModelChanged(const std::vector<Item>& items) {
+    missingCache_.clear();
+
+    // Anything that had a cell but is gone from the list fades out in place.
+    for (const auto& entry : cellPos_) {
+        bool stillThere = false;
+        for (const Item& item : items) {
+            if (item.id == entry.first) {
+                stillThere = true;
+                break;
+            }
+        }
+        if (stillThere) continue;
+
+        Ghost ghost;
+        auto known = knownItems_.find(entry.first);
+        if (known != knownItems_.end()) {
+            ghost.item = known->second;
+        } else {
+            ghost.item.id = entry.first;
+        }
+        ghost.x = entry.second.x;
+        ghost.y = entry.second.y;
+        ghosts_.push_back(std::move(ghost));
+    }
+
+    // Drop the bookkeeping of cells that no longer exist.
+    for (auto it = cellPos_.begin(); it != cellPos_.end();) {
+        bool stillThere = false;
+        for (const Item& item : items) {
+            if (item.id == it->first) {
+                stillThere = true;
+                break;
+            }
+        }
+        it = stillThere ? std::next(it) : cellPos_.erase(it);
+    }
+    for (auto it = knownItems_.begin(); it != knownItems_.end();) {
+        bool stillThere = false;
+        for (const Item& item : items) {
+            if (item.id == it->first) {
+                stillThere = true;
+                break;
+            }
+        }
+        it = stillThere ? std::next(it) : knownItems_.erase(it);
+    }
+}
+
+void Grid::SnapToLayout(const std::vector<Item>& items) {
+    const Metrics metrics = ComputeMetrics();
+    for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+        const int slot = DisplaySlot(i);
+        if (slot < 0) continue;
+        cellPos_[items[static_cast<size_t>(i)].id] = SlotTopLeft(slot, metrics);
+        hoverAlpha_[items[static_cast<size_t>(i)].id] = (i == hover_) ? 1.0f : 0.0f;
+    }
+    ghosts_.clear();
+    scroll_ = scrollTarget_;
+}
+
+void Grid::OnCategoryChanged() {
+    cellPos_.clear();
+    hoverAlpha_.clear();
+    flash_.clear();
+    hover_ = -1;
+    selected_ = -1;
+    pressed_ = -1;
+    dragging_ = false;
+    pressing_ = false;
+    dragIndex_ = -1;
+    scroll_ = 0.0f;
+    scrollTarget_ = 0.0f;
+}
+
+void Grid::OnScaleChanged() {
+    iconBitmaps_.clear();
+    cellPos_.clear();
+}
+
+void Grid::ClearBrushCache() {
+    brushes_.clear();
+    brushTarget_ = nullptr;
+}
+
+ID2D1SolidColorBrush* Grid::CachedBrush(ID2D1RenderTarget* target, const D2D1_COLOR_F& color) {
+    if (!target) return nullptr;
+    if (brushTarget_ != target) {
+        brushes_.clear();
+        brushTarget_ = target;
+    }
+    // Quantise alpha a little so a fading colour does not create a brush per frame.
+    const auto channel = [](float v) {
+        const float clamped = std::min(1.0f, std::max(0.0f, v));
+        return static_cast<unsigned int>(clamped * 64.0f + 0.5f);
+    };
+    const unsigned int key = channel(color.r) | (channel(color.g) << 7) | (channel(color.b) << 14) |
+                             (channel(color.a) << 21);
+    auto it = brushes_.find(key);
+    if (it != brushes_.end()) return it->second.Get();
+
+    if (brushes_.size() > 96) brushes_.clear();
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(target->CreateSolidColorBrush(color, &brush)) || !brush) return nullptr;
+    ID2D1SolidColorBrush* raw = brush.Get();
+    brushes_[key] = std::move(brush);
+    return raw;
+}
+
+Grid::Metrics Grid::ComputeMetrics() const {
+    const float scale = owner_ ? owner_->Scale() : 1.0f;
+    Metrics metrics;
+    metrics.cellW = kCellSize * scale;
+    metrics.cellH = kCellSize * scale;
+    metrics.gap = kGap * scale;
+    metrics.pad = kPadding * scale;
+    metrics.iconSize = kIconSize * scale;
+    const float contentWidth = std::max(0.0f, rect_.right - rect_.left - 2.0f * metrics.pad);
+    const int columns = static_cast<int>(
+        std::floor((contentWidth + metrics.gap) / (metrics.cellW + metrics.gap)));
+    metrics.columns = std::max(1, columns);
+
+    // Spread the leftover width evenly instead of leaving it all on the right;
+    // a left-aligned block with a wide empty strip reads as broken (F-03).
+    const float usedWidth =
+        static_cast<float>(metrics.columns) * metrics.cellW +
+        static_cast<float>(metrics.columns - 1) * metrics.gap;
+    metrics.originX = rect_.left + metrics.pad + std::max(0.0f, (contentWidth - usedWidth) * 0.5f);
+    metrics.originY = rect_.top + metrics.pad;
+    return metrics;
+}
+
+D2D1_POINT_2F Grid::SlotTopLeft(int slot, const Metrics& metrics) const {
+    const int columns = std::max(1, metrics.columns);
+    const int column = slot % columns;
+    const int row = slot / columns;
+    return D2D1::Point2F(metrics.originX + static_cast<float>(column) * (metrics.cellW + metrics.gap),
+                         metrics.originY + static_cast<float>(row) * (metrics.cellH + metrics.gap) - scroll_);
+}
+
+void Grid::UpdateScrollBounds(const std::vector<Item>& items, const Metrics& metrics) {
+    const int count = static_cast<int>(items.size());
+    const int rows = (count + metrics.columns - 1) / std::max(1, metrics.columns);
+    const float contentHeight = static_cast<float>(rows) * (metrics.cellH + metrics.gap) - metrics.gap;
+    const float viewHeight = rect_.bottom - rect_.top - 2.0f * metrics.pad;
+    scrollMax_ = std::max(0.0f, contentHeight - viewHeight);
+    scroll_ = std::clamp(scroll_, 0.0f, scrollMax_);
+    scrollTarget_ = std::clamp(scrollTarget_, 0.0f, scrollMax_);
+}
+
+int Grid::DisplaySlot(int modelIndex) const {
+    if (dragIndex_ < 0) return modelIndex;
+    if (modelIndex == dragIndex_) return -1;
+    if (dragIndex_ < insertIndex_) {
+        if (modelIndex > dragIndex_ && modelIndex <= insertIndex_) return modelIndex - 1;
+    } else if (dragIndex_ > insertIndex_) {
+        if (modelIndex >= insertIndex_ && modelIndex < dragIndex_) return modelIndex + 1;
+    }
+    return modelIndex;
+}
+
+int Grid::HitTestIndex(POINT clientPt, const std::vector<Item>& items) const {
+    const Metrics metrics = ComputeMetrics();
+    const int count = static_cast<int>(items.size());
+    for (int i = 0; i < count; ++i) {
+        const D2D1_POINT_2F pos = SlotTopLeft(i, metrics);
+        const D2D1_RECT_F cell = D2D1::RectF(pos.x, pos.y, pos.x + metrics.cellW, pos.y + metrics.cellH);
+        if (PointInRectF(cell, clientPt)) return i;
+    }
+    return -1;
+}
+
+int Grid::SlotIndexAt(POINT clientPt, const std::vector<Item>& items) const {
+    const Metrics metrics = ComputeMetrics();
+    const float x = static_cast<float>(clientPt.x) - rect_.left - metrics.pad;
+    const float y = static_cast<float>(clientPt.y) - rect_.top - metrics.pad + scroll_;
+    if (x < 0.0f || y < 0.0f) return 0;
+    const int column = static_cast<int>(x / (metrics.cellW + metrics.gap));
+    const int row = static_cast<int>(y / (metrics.cellH + metrics.gap));
+    const int slot = row * metrics.columns + std::clamp(column, 0, metrics.columns - 1);
+    return std::clamp(slot, 0, std::max(0, static_cast<int>(items.size()) - 1));
+}
+
+int Grid::ComputeInsertIndex(POINT clientPt, const std::vector<Item>& items) const {
+    // The dragged cell leaves a hole and the others shift into it, so the slot
+    // under the pointer is exactly the index the item lands on (4.3).
+    return SlotIndexAt(clientPt, items);
+}
+
+bool Grid::IsMissingItem(const Item& item) {
+    auto it = missingCache_.find(item.id);
+    if (it != missingCache_.end()) return it->second;
+
+    bool missing = false;
+    if (item.IsLink()) {
+        // The .lnk copy itself must be a file; what it points at may be a folder.
+        const std::wstring linkPath = paths::ItemLinkPath(item.id);
+        if (!paths::FileExists(linkPath)) missing = true;
+        else if (!item.target.empty() && !paths::TargetExists(item.target)) missing = true;
+    } else {
+        missing = item.target.empty() || !paths::TargetExists(item.target);
+    }
+    missingCache_[item.id] = missing;
+    return missing;
+}
+
+ID2D1Bitmap* Grid::IconBitmapFor(const Item& item, ID2D1RenderTarget* target) {
+    if (!owner_ || !target) return nullptr;
+    const int px = owner_->IconSize();
+    const std::wstring key = item.id + L"@" + std::to_wstring(px);
+    auto found = iconBitmaps_.find(key);
+    if (found != iconBitmaps_.end()) return found->second.Get();
+
+    IconLoader::Request request;
+    request.itemId = item.id;
+    request.kind = item.kind;
+    request.target = item.target;
+    request.linkPath = paths::ItemLinkPath(item.id);
+    request.iconPath = item.iconPath;
+    request.px = px;
+
+    const std::shared_ptr<const IconPixels> pixels = owner_->Icons().Lookup(request);
+    if (!pixels || pixels->width <= 0) return nullptr;
+
+    Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
+    const D2D1_BITMAP_PROPERTIES properties = D2D1::BitmapProperties(
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+    const HRESULT hr = target->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(pixels->width), static_cast<UINT32>(pixels->height)),
+        pixels->bgra.data(), static_cast<UINT32>(pixels->width) * 4, properties, &bitmap);
+    if (FAILED(hr) || !bitmap) return nullptr;
+
+    iconBitmaps_[key] = bitmap;
+    return iconBitmaps_[key].Get();
+}
+
+void Grid::DrawCell(ID2D1RenderTarget* target, const TextFormats& fonts, const Item& item,
+                    const D2D1_RECT_F& cell, float contentAlpha, float hoverAlpha, bool selected,
+                    float flash, bool pressed) {
+    const float scale = owner_->Scale();
+    const Theme& theme = owner_->GetTheme();
+    const float radius = 8.0f * scale;
+
+    // One shape, one radius: the ground, its gradient and the pointer light all
+    // live inside the same rounded rect, with no stroke of any kind.
+    const D2D1_ROUNDED_RECT card = D2D1::RoundedRect(cell, radius, radius);
+
+    // States are told apart by the brightness of the ground alone.
+    //  - resting: nothing at all
+    //  - hover:   faint tint
+    //  - pressed: a shade deeper than hover
+    //  - keyboard focus: the tint stays, one step brighter than hover
+    const bool lit = hoverAlpha > 0.01f || selected;
+    if (lit) {
+        D2D1_COLOR_F base = theme.glass ? theme.tileHover : theme.hover;
+        if (pressed) {
+            base = theme.tilePress;
+        } else if (selected) {
+            base = ColorWithAlpha(base, std::min(1.0f, base.a * 1.6f));
+        }
+        const float alpha = hoverAlpha > 0.01f ? hoverAlpha : 1.0f;
+        if (ID2D1SolidColorBrush* ground =
+                CachedBrush(target, ColorWithAlpha(base, base.a * alpha))) {
+            target->FillRoundedRectangle(card, ground);
+        }
+
+        if (theme.glass && hoverAlpha > 0.01f) {
+            // The pointer light is the same shape: a soft vertical lift, never a
+            // ring, so the corners stay clean.
+            Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stops;
+            const D2D1_GRADIENT_STOP points[2] = {
+                {0.0f, ColorWithAlpha(theme.glassSheen, 0.16f * hoverAlpha)},
+                {1.0f, ColorWithAlpha(theme.glassSheen, 0.0f)},
+            };
+            if (SUCCEEDED(target->CreateGradientStopCollection(points, 2, D2D1_GAMMA_2_2,
+                                                               D2D1_EXTEND_MODE_CLAMP,
+                                                               stops.GetAddressOf())) &&
+                stops) {
+                Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> lift;
+                if (SUCCEEDED(target->CreateLinearGradientBrush(
+                        D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, cell.top),
+                                                            D2D1::Point2F(0.0f, cell.bottom)),
+                        stops.Get(), lift.GetAddressOf())) &&
+                    lift) {
+                    target->FillRoundedRectangle(card, lift.Get());
+                }
+            }
+        }
+    }
+
+    Microsoft::WRL::ComPtr<ID2D1Layer> layer;
+    const bool dim = contentAlpha < 0.999f;
+    if (dim) {
+        if (SUCCEEDED(target->CreateLayer(&layer)) && layer) {
+            const D2D1_LAYER_PARAMETERS params =
+                D2D1::LayerParameters(cell, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                      D2D1::Matrix3x2F::Identity(), contentAlpha, nullptr,
+                                      D2D1_LAYER_OPTIONS_NONE);
+            target->PushLayer(params, layer.Get());
+        }
+    }
+
+    const float iconSize = owner_->DisplayIconSize();
+    const float iconLeft = cell.left + (cell.right - cell.left - iconSize) * 0.5f;
+    const float iconTop = cell.top + kIconTop * scale;
+    const D2D1_RECT_F iconRect =
+        D2D1::RectF(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize);
+
+    ID2D1Bitmap* bitmap = IconBitmapFor(item, target);
+    if (bitmap) {
+        target->DrawBitmap(bitmap, iconRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    } else {
+        ID2D1SolidColorBrush* placeholder = CachedBrush(target, theme.iconPlaceholder);
+        if (placeholder)
+            target->FillRoundedRectangle(D2D1::RoundedRect(iconRect, 10.0f * scale, 10.0f * scale),
+                                         placeholder);
+    }
+
+    if (owner_->DWrite() && fonts.item && !item.name.empty()) {
+        FLOAT lineSpacing = 0.0f;
+        FLOAT baseline = 0.0f;
+        DWRITE_LINE_SPACING_METHOD spacingMethod = DWRITE_LINE_SPACING_METHOD_DEFAULT;
+        fonts.item->GetLineSpacing(&spacingMethod, &lineSpacing, &baseline);
+        const float fontSize = fonts.item->GetFontSize();
+        const float lineHeight = (spacingMethod == DWRITE_LINE_SPACING_METHOD_UNIFORM)
+                                     ? lineSpacing
+                                     : (lineSpacing > 0.0f ? lineSpacing * fontSize : fontSize * 1.2f);
+
+        const float labelLeft = cell.left + 4.0f * scale;
+        const float labelTop = iconRect.bottom + kLabelGap * scale;
+        const float labelWidth = std::max(8.0f, (cell.right - cell.left) - 8.0f * scale);
+        // Room for exactly two lines, never past the bottom of the cell.
+        const float available = std::max(4.0f * scale, (cell.bottom - 2.0f * scale) - labelTop);
+        const float labelHeight = std::min(2.0f * lineHeight + 1.0f * scale, available);
+
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        if (labelHeight >= lineHeight * 0.8f &&
+            SUCCEEDED(owner_->DWrite()->CreateTextLayout(
+                item.name.c_str(), static_cast<UINT32>(item.name.size()), fonts.item.Get(),
+                labelWidth, labelHeight, &layout)) &&
+            layout) {
+            DWRITE_TRIMMING trimming{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+            Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+            if (SUCCEEDED(owner_->DWrite()->CreateEllipsisTrimmingSign(fonts.item.Get(),
+                                                                      ellipsis.GetAddressOf())) &&
+                ellipsis) {
+                layout->SetTrimming(&trimming, ellipsis.Get());
+            } else {
+                layout->SetTrimming(&trimming, nullptr);
+            }
+            ID2D1SolidColorBrush* textBrush = CachedBrush(target, theme.text);
+            if (textBrush) {
+                target->DrawTextLayout(D2D1::Point2F(labelLeft, labelTop), layout.Get(), textBrush);
+            }
+        }
+    }
+
+    if (dim && layer) target->PopLayer();
+
+    if (selected) {
+        ID2D1SolidColorBrush* accent = CachedBrush(target, theme.accent);
+        if (accent)
+            target->DrawRoundedRectangle(D2D1::RoundedRect(cell, radius, radius), accent, 1.0f);
+    }
+    if (flash > 0.01f) {
+        ID2D1SolidColorBrush* flashBrush = CachedBrush(target, ColorWithAlpha(theme.accent, 0.7f * flash));
+        if (flashBrush)
+            target->DrawRoundedRectangle(D2D1::RoundedRect(cell, radius, radius), flashBrush, 2.0f);
+    }
+}
+
+D2D1_RECT_F Grid::EmptyAddButtonRect() const {
+    const float scale = owner_ ? owner_->Scale() : 1.0f;
+    const float w = 168.0f * scale;
+    const float h = 40.0f * scale;
+    const float cx = (rect_.left + rect_.right) * 0.5f;
+    const float cy = (rect_.top + rect_.bottom) * 0.5f - 6.0f * scale;
+    return D2D1::RectF(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f);
+}
+
+void Grid::DrawEmptyState(ID2D1RenderTarget* target, const TextFormats& fonts) {
+    if (!owner_) return;
+    const Theme& theme = owner_->GetTheme();
+    const float scale = owner_->Scale();
+    const D2D1_RECT_F button = EmptyAddButtonRect();
+
+    // A real button, so "add a shortcut" is not confused with "new category".
+    if (auto accent = CachedBrush(target, theme.accent)) {
+        target->FillRoundedRectangle(D2D1::RoundedRect(button, 9.0f * scale, 9.0f * scale),
+                                     accent);
+    }
+    if (fonts.item) {
+        auto onAccent = CachedBrush(target, theme.dark ? D2D1::ColorF(0.09f, 0.07f, 0.15f)
+                                                       : D2D1::ColorF(1.0f, 1.0f, 1.0f));
+        if (onAccent) {
+            // ＋ 添加快捷方式
+            const std::wstring label = L"\uff0b \u6dfb\u52a0\u5feb\u6377\u65b9\u5f0f";
+            IDWriteTextFormat* centered = fonts.hint.Get();
+            if (centered) {
+                centered->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                centered->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                target->DrawTextW(label.c_str(), static_cast<UINT32>(label.size()), centered, button,
+                                  onAccent);
+            }
+        }
+    }
+
+    if (fonts.hint) {
+        if (auto hint = CachedBrush(target, theme.textSecondary)) {
+            // 也可以把文件或文件夹拖到这里
+            const std::wstring text =
+                L"\u4e5f\u53ef\u4ee5\u628a\u6587\u4ef6\u6216\u6587\u4ef6\u5939\u62d6\u5230"
+                L"\u8fd9\u91cc";
+            const D2D1_RECT_F line =
+                D2D1::RectF(button.left - 40.0f * scale, button.bottom + 12.0f * scale,
+                            button.right + 40.0f * scale, button.bottom + 34.0f * scale);
+            IDWriteTextFormat* centered = fonts.hint.Get();
+            if (centered) {
+                centered->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                target->DrawTextW(text.c_str(), static_cast<UINT32>(text.size()), centered, line,
+                                  hint);
+            }
+        }
+    }
+}
+
+bool Grid::ScrollbarThumb(const Metrics& metrics, int itemCount, D2D1_RECT_F& track,
+                          D2D1_RECT_F& thumb) const {
+    const float scale = owner_ ? owner_->Scale() : 1.0f;
+    if (scrollMax_ <= 0.5f || itemCount <= 1) return false;
+    const float width = 6.0f * scale;
+    track = D2D1::RectF(rect_.right - width - 3.0f * scale, rect_.top + 4.0f * scale,
+                        rect_.right - 3.0f * scale, rect_.bottom - 4.0f * scale);
+    const float trackHeight = track.bottom - track.top;
+    const int rows = (itemCount + metrics.columns - 1) / std::max(1, metrics.columns);
+    const float contentHeight = static_cast<float>(rows) * (metrics.cellH + metrics.gap) - metrics.gap;
+    const float visible = rect_.bottom - rect_.top - 2.0f * metrics.pad;
+    const float ratio = std::clamp(visible / std::max(1.0f, contentHeight), 0.02f, 1.0f);
+    const float thumbHeight = std::max(24.0f * scale, trackHeight * ratio);
+    const float position = scrollMax_ > 0.0f ? (scroll_ / scrollMax_) * (trackHeight - thumbHeight) : 0.0f;
+    thumb = D2D1::RectF(track.left, track.top + position, track.right, track.top + position + thumbHeight);
+    return true;
+}
+
+void Grid::DrawScrollbar(ID2D1RenderTarget* target, const Metrics& metrics, int itemCount) {
+    // Always visible while the list overflows: a half-cut row with no scroll hint
+    // reads as a layout bug rather than as more content below.
+    if (!hoverInside_ && !scrollbarDragging_) {
+        // Dim it, but keep it on screen.
+    }
+    D2D1_RECT_F track{};
+    D2D1_RECT_F thumb{};
+    if (!ScrollbarThumb(metrics, itemCount, track, thumb)) return;
+    D2D1_COLOR_F color = owner_->GetTheme().scrollThumb;
+    if (!hoverInside_ && !scrollbarDragging_) color.a *= 0.55f;
+    ID2D1SolidColorBrush* brush = CachedBrush(target, color);
+    const float radius = (thumb.right - thumb.left) * 0.5f;
+    if (brush) target->FillRoundedRectangle(D2D1::RoundedRect(thumb, radius, radius), brush);
+}
+
+void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std::vector<Item>& items) {
+    if (!target || !owner_) return;
+    const Metrics metrics = ComputeMetrics();
+    UpdateScrollBounds(items, metrics);
+
+    target->PushAxisAlignedClip(rect_, D2D1_ANTIALIAS_MODE_ALIASED);
+    if (items.empty()) {
+        DrawEmptyState(target, fonts);
+    } else {
+        for (int i = 0; i < static_cast<int>(items.size()); ++i) {
+            const Item& item = items[static_cast<size_t>(i)];
+            const int slot = DisplaySlot(i);
+            if (slot < 0) continue;  // being dragged
+
+            const D2D1_POINT_2F targetPos = SlotTopLeft(slot, metrics);
+            auto posIt = cellPos_.find(item.id);
+            if (posIt == cellPos_.end()) {
+                cellPos_[item.id] = targetPos;
+                posIt = cellPos_.find(item.id);
+            }
+            const D2D1_RECT_F cell = D2D1::RectF(posIt->second.x, posIt->second.y,
+                                                 posIt->second.x + metrics.cellW,
+                                                 posIt->second.y + metrics.cellH);
+            if (cell.bottom < rect_.top - metrics.cellH || cell.top > rect_.bottom + metrics.cellH) continue;
+
+            const float hoverAlpha = hoverAlpha_.count(item.id) ? hoverAlpha_[item.id] : 0.0f;
+            const float flash = flash_.count(item.id) ? flash_[item.id] : 0.0f;
+            const float contentAlpha = IsMissingItem(item) ? 0.4f : 1.0f;
+            DrawCell(target, fonts, item, cell, contentAlpha, hoverAlpha, i == selected_, flash,
+                     i == pressed_);
+            knownItems_[item.id] = item;
+        }
+
+        for (const Ghost& ghost : ghosts_) {
+            const D2D1_RECT_F cell = D2D1::RectF(ghost.x, ghost.y, ghost.x + metrics.cellW,
+                                                 ghost.y + metrics.cellH);
+            DrawCell(target, fonts, ghost.item, cell, ghost.alpha, 0.0f, false, 0.0f);
+        }
+    }
+
+    // The dragged cell follows the cursor at 80% opacity.
+    if (dragging_ && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items.size())) {
+        const Item& item = items[static_cast<size_t>(dragIndex_)];
+        const D2D1_RECT_F cell = D2D1::RectF(dragOrigin_.x, dragOrigin_.y,
+                                             dragOrigin_.x + metrics.cellW,
+                                             dragOrigin_.y + metrics.cellH);
+        Microsoft::WRL::ComPtr<ID2D1Layer> layer;
+        bool pushed = false;
+        if (SUCCEEDED(target->CreateLayer(&layer)) && layer) {
+            const D2D1_LAYER_PARAMETERS params =
+                D2D1::LayerParameters(cell, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+                                      D2D1::Matrix3x2F::Identity(), 0.8f, nullptr,
+                                      D2D1_LAYER_OPTIONS_NONE);
+            target->PushLayer(params, layer.Get());
+            pushed = true;
+        }
+        DrawCell(target, fonts, item, cell, 1.0f, 1.0f, false, 0.0f);
+        if (pushed) target->PopLayer();
+    }
+    target->PopAxisAlignedClip();
+
+    // External drop: 2px accent dashed frame (4.3).
+    if (externalHover_) {
+        if (!dashStyle_ && owner_->D2DFactory()) {
+            const FLOAT dashes[] = {4.0f, 3.0f};
+            owner_->D2DFactory()->CreateStrokeStyle(
+                D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
+                                            D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER, 10.0f,
+                                            D2D1_DASH_STYLE_CUSTOM, 0.0f),
+                dashes, 2, &dashStyle_);
+        }
+        const float inset = 1.0f;
+        const D2D1_RECT_F frame = D2D1::RectF(rect_.left + inset, rect_.top + inset,
+                                             rect_.right - inset, rect_.bottom - inset);
+        ID2D1SolidColorBrush* accent = CachedBrush(target, owner_->GetTheme().accent);
+        if (accent)
+            target->DrawRoundedRectangle(
+                D2D1::RoundedRect(frame, 6.0f * owner_->Scale(), 6.0f * owner_->Scale()), accent,
+                2.0f, dashStyle_.Get());
+    }
+
+    DrawScrollbar(target, metrics, static_cast<int>(items.size()));
+}
+
+bool Grid::Animate(float dtSeconds, const std::vector<Item>& items) {
+    bool active = false;
+    if (std::fabs(scrollTarget_ - scroll_) > 0.5f) {
+        scroll_ = Ease(scroll_, scrollTarget_, dtSeconds, 0.05f);
+        active = true;
+    } else if (scroll_ != scrollTarget_) {
+        scroll_ = scrollTarget_;
+    }
+
+    const Metrics metrics = ComputeMetrics();
+    const int count = static_cast<int>(items.size());
+    for (int i = 0; i < count; ++i) {
+        const Item& item = items[static_cast<size_t>(i)];
+        const int slot = DisplaySlot(i);
+        const D2D1_POINT_2F targetPos = slot >= 0 ? SlotTopLeft(slot, metrics) : D2D1::Point2F();
+        auto posIt = cellPos_.find(item.id);
+        if (posIt == cellPos_.end()) {
+            cellPos_[item.id] = targetPos;
+        } else if (slot >= 0) {
+            if (std::fabs(posIt->second.x - targetPos.x) > 0.5f ||
+                std::fabs(posIt->second.y - targetPos.y) > 0.5f) {
+                posIt->second.x = Ease(posIt->second.x, targetPos.x, dtSeconds, 0.045f);
+                posIt->second.y = Ease(posIt->second.y, targetPos.y, dtSeconds, 0.045f);
+                active = true;
+            } else {
+                posIt->second = targetPos;
+            }
+        }
+
+        const float hoverTarget = (i == hover_) ? 1.0f : 0.0f;
+        float& alpha = hoverAlpha_[item.id];
+        if (std::fabs(alpha - hoverTarget) > 0.01f) {
+            alpha = Ease(alpha, hoverTarget, dtSeconds, 0.045f);
+            active = true;
+        } else {
+            alpha = hoverTarget;
+        }
+
+        auto flashIt = flash_.find(item.id);
+        if (flashIt != flash_.end() && flashIt->second > 0.0f) {
+            flashIt->second = std::max(0.0f, flashIt->second - dtSeconds / 0.5f);
+            active = true;
+        }
+    }
+
+    // Removed cells fade out (and drift a touch toward the gap) before leaving.
+    if (!ghosts_.empty()) {
+        for (Ghost& ghost : ghosts_) {
+            ghost.alpha = std::max(0.0f, ghost.alpha - dtSeconds / 0.16f);
+            ghost.y = Ease(ghost.y, ghost.y - 6.0f, dtSeconds, 0.10f);
+        }
+        ghosts_.erase(std::remove_if(ghosts_.begin(), ghosts_.end(),
+                                     [](const Ghost& ghost) { return ghost.alpha <= 0.01f; }),
+                      ghosts_.end());
+        active = true;
+    }
+    return active;
+}
+
+void Grid::OnMouseMove(POINT clientPt, const std::vector<Item>& items) {
+    const bool inside = static_cast<float>(clientPt.x) >= rect_.left - 40.0f &&
+                        static_cast<float>(clientPt.x) <= rect_.right + 40.0f &&
+                        static_cast<float>(clientPt.y) >= rect_.top &&
+                        static_cast<float>(clientPt.y) <= rect_.bottom;
+    hoverInside_ = PointInRectF(rect_, clientPt);
+
+    if (scrollbarDragging_) {
+        const Metrics metrics = ComputeMetrics();
+        D2D1_RECT_F track{};
+        D2D1_RECT_F thumb{};
+        if (ScrollbarThumb(metrics, static_cast<int>(items.size()), track, thumb)) {
+            const float trackHeight = track.bottom - track.top;
+            const float thumbHeight = thumb.bottom - thumb.top;
+            const float usable = std::max(1.0f, trackHeight - thumbHeight);
+            const float position = std::clamp(static_cast<float>(clientPt.y) - track.top - scrollbarGrab_,
+                                              0.0f, usable);
+            scroll_ = scrollTarget_ = (position / usable) * scrollMax_;
+            if (owner_) owner_->Repaint();
+        }
+        return;
+    }
+
+    if (pressing_ && !dragging_ && pressed_ >= 0) {
+        const int dx = std::abs(clientPt.x - pressPoint_.x);
+        const int dy = std::abs(clientPt.y - pressPoint_.y);
+        if (dx > ::GetSystemMetrics(SM_CXDRAG) || dy > ::GetSystemMetrics(SM_CYDRAG)) {
+            dragging_ = true;
+            dragIndex_ = pressed_;
+            insertIndex_ = dragIndex_;
+            dragOrigin_ = D2D1::Point2F(static_cast<float>(clientPt.x) - dragOffset_.x,
+                                        static_cast<float>(clientPt.y) - dragOffset_.y);
+            if (owner_) owner_->RequestAnimationFrame();
+        }
+    }
+
+    if (dragging_) {
+        dragOrigin_ = D2D1::Point2F(static_cast<float>(clientPt.x) - dragOffset_.x,
+                                    static_cast<float>(clientPt.y) - dragOffset_.y);
+        const int insert = ComputeInsertIndex(clientPt, items);
+        if (insert != insertIndex_) {
+            insertIndex_ = insert;
+            if (owner_) owner_->RequestAnimationFrame();
+        }
+        if (owner_) owner_->NotifyItemDragMove(clientPt);
+        hover_ = -1;
+        if (owner_) owner_->Repaint();
+        return;
+    }
+
+    const int hit = inside ? HitTestIndex(clientPt, items) : -1;
+    hoverPoint_ = D2D1::Point2F(static_cast<float>(clientPt.x), static_cast<float>(clientPt.y));
+    if (hit != hover_) {
+        hover_ = hit;
+        if (owner_) owner_->RequestAnimationFrame();
+    } else if (hit >= 0 && owner_) {
+        // The glass highlight follows the pointer inside the same tile.
+        owner_->Repaint();
+    }
+    const bool scrollbarNow = hoverInside_ && scrollMax_ > 0.5f;
+    if (scrollbarNow != scrollbarHover_) {
+        scrollbarHover_ = scrollbarNow;
+        if (owner_) owner_->Repaint();
+    }
+}
+
+void Grid::OnMouseLeave() {
+    bool changed = false;
+    if (hover_ != -1) {
+        hover_ = -1;
+        changed = true;
+    }
+    if (hoverInside_) {
+        hoverInside_ = false;
+        changed = true;
+    }
+    if (scrollbarHover_) {
+        scrollbarHover_ = false;
+        changed = true;
+    }
+    if (changed && owner_) owner_->RequestAnimationFrame();
+}
+
+bool Grid::OnLeftButtonDown(POINT clientPt, const std::vector<Item>& items) {
+    if (!PointInRectF(rect_, clientPt)) return false;
+
+    const Metrics metrics = ComputeMetrics();
+    D2D1_RECT_F track{};
+    D2D1_RECT_F thumb{};
+    if (ScrollbarThumb(metrics, static_cast<int>(items.size()), track, thumb) &&
+        PointInRectF(thumb, clientPt)) {
+        scrollbarDragging_ = true;
+        scrollbarGrab_ = static_cast<float>(clientPt.y) - thumb.top;
+        ::SetCapture(owner_->Handle());
+        return true;
+    }
+
+    const int index = HitTestIndex(clientPt, items);
+    if (index < 0) {
+        const D2D1_RECT_F add = EmptyAddButtonRect();
+        const float scale = owner_ ? owner_->Scale() : 1.0f;
+        const bool inButton = static_cast<float>(clientPt.x) >= add.left &&
+                              static_cast<float>(clientPt.x) <= add.right &&
+                              static_cast<float>(clientPt.y) >= add.top &&
+                              static_cast<float>(clientPt.y) <= add.bottom;
+        if (items.empty() && inButton) {
+            if (owner_) {
+                POINT screenPt = clientPt;
+                ::ClientToScreen(owner_->Handle(), &screenPt);
+                owner_->ShowGridMenu(screenPt);
+            }
+            return true;
+        }
+        selected_ = -1;
+        if (owner_) owner_->Repaint();
+        (void)scale;
+        return false;
+    }
+
+    pressed_ = index;
+    pressing_ = true;
+    pressPoint_ = clientPt;
+    const auto posIt = cellPos_.find(items[static_cast<size_t>(index)].id);
+    const D2D1_POINT_2F cellPos = (posIt != cellPos_.end()) ? posIt->second : SlotTopLeft(index, metrics);
+    dragOffset_ = D2D1::Point2F(static_cast<float>(clientPt.x) - cellPos.x,
+                                static_cast<float>(clientPt.y) - cellPos.y);
+    ::SetCapture(owner_->Handle());
+    return true;
+}
+
+bool Grid::OnLeftButtonUp(POINT clientPt, const std::vector<Item>& items) {
+    if (scrollbarDragging_) {
+        scrollbarDragging_ = false;
+        if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
+        return true;
+    }
+    if (!pressing_ && !dragging_) return false;
+
+    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
+
+    const bool wasDragging = dragging_;
+    const int dragIndex = dragIndex_;
+    const int insertIndex = insertIndex_;
+    const int pressed = pressed_;
+    dragging_ = false;
+    pressing_ = false;
+    dragIndex_ = -1;
+    pressed_ = -1;
+
+    if (wasDragging && dragIndex >= 0) {
+        const int category = owner_->SidebarHitTest(clientPt);
+        if (category >= 0) {
+            owner_->DropItemOnCategory(dragIndex, category);
+        } else {
+            owner_->MoveItemWithinCurrent(dragIndex, insertIndex);
+        }
+    } else if (pressed >= 0) {
+        const int hit = HitTestIndex(clientPt, items);
+        if (hit == pressed) {
+            selected_ = hit;
+            owner_->LaunchItemAt(hit);
+        }
+    }
+    if (owner_) owner_->Repaint();
+    return true;
+}
+
+bool Grid::OnRightButtonDown(POINT clientPt, const std::vector<Item>& items) {
+    if (!PointInRectF(rect_, clientPt)) return false;
+    POINT screenPt = clientPt;
+    ::ClientToScreen(owner_->Handle(), &screenPt);
+    const int index = HitTestIndex(clientPt, items);
+    if (index >= 0) {
+        // Right-clicking must not leave a selection frame behind (只看菜单).
+        selected_ = -1;
+        owner_->Repaint();
+        owner_->ShowItemMenu(index, screenPt);
+    } else {
+        owner_->ShowGridMenu(screenPt);
+    }
+    return true;
+}
+
+bool Grid::OnMouseWheel(POINT clientPt, int delta, const std::vector<Item>& items) {
+    if (!PointInRectF(rect_, clientPt)) return false;
+    (void)items;
+    const float step = 60.0f * owner_->Scale();
+    scrollTarget_ -= static_cast<float>(delta) / WHEEL_DELTA * step;
+    scrollTarget_ = std::clamp(scrollTarget_, 0.0f, scrollMax_);
+    owner_->RequestAnimationFrame();
+    return true;
+}
+
+bool Grid::OnKeyDown(WPARAM key, bool ctrl, bool shift, const std::vector<Item>& items) {
+    const int count = static_cast<int>(items.size());
+    if (count == 0) return false;
+    const Metrics metrics = ComputeMetrics();
+    const int columns = std::max(1, metrics.columns);
+
+    bool handled = true;
+    switch (key) {
+    case VK_LEFT:
+        selected_ = selected_ < 0 ? 0 : std::max(0, selected_ - 1);
+        break;
+    case VK_RIGHT:
+        selected_ = selected_ < 0 ? 0 : std::min(count - 1, selected_ + 1);
+        break;
+    case VK_UP:
+        selected_ = selected_ < 0 ? 0 : std::max(0, selected_ - columns);
+        break;
+    case VK_DOWN:
+        selected_ = selected_ < 0 ? 0 : std::min(count - 1, selected_ + columns);
+        break;
+    case VK_HOME:
+        selected_ = 0;
+        break;
+    case VK_END:
+        selected_ = count - 1;
+        break;
+    case VK_PRIOR:
+        selected_ = selected_ < 0 ? 0 : std::max(0, selected_ - columns * 3);
+        break;
+    case VK_NEXT:
+        selected_ = selected_ < 0 ? 0 : std::min(count - 1, selected_ + columns * 3);
+        break;
+    case VK_RETURN:
+        if (selected_ >= 0) owner_->LaunchItemAt(selected_);
+        else selected_ = 0;
+        break;
+    case VK_F2:
+        if (selected_ >= 0) owner_->BeginRenameItem(selected_);
+        break;
+    case VK_DELETE:
+        if (selected_ >= 0) {
+            const int index = selected_;
+            owner_->DeleteItemAt(index);
+            selected_ = std::min(index, static_cast<int>(items.size()) - 1);
+        }
+        break;
+    default:
+        handled = false;
+        break;
+    }
+    (void)ctrl;
+    (void)shift;
+    if (handled) {
+        EnsureSelectionVisible(items);
+        owner_->Repaint();
+    }
+    return handled;
+}
+
+void Grid::EnsureSelectionVisible(const std::vector<Item>& items) {
+    if (selected_ < 0 || selected_ >= static_cast<int>(items.size())) return;
+    const Metrics metrics = ComputeMetrics();
+    UpdateScrollBounds(items, metrics);
+    const int row = selected_ / std::max(1, metrics.columns);
+    const float top = static_cast<float>(row) * (metrics.cellH + metrics.gap);
+    const float bottom = top + metrics.cellH;
+    const float viewHeight = rect_.bottom - rect_.top - 2.0f * metrics.pad;
+    if (top < scroll_) scrollTarget_ = top;
+    else if (bottom > scroll_ + viewHeight) scrollTarget_ = bottom - viewHeight;
+    scrollTarget_ = std::clamp(scrollTarget_, 0.0f, scrollMax_);
+    owner_->RequestAnimationFrame();
+}
+
+void Grid::SetExternalDropHover(bool hover) {
+    if (externalHover_ == hover) return;
+    externalHover_ = hover;
+    if (owner_) owner_->Repaint();
+}
+
+void Grid::FlashItem(const std::wstring& itemId) {
+    flash_[itemId] = 1.0f;
+    if (owner_) owner_->RequestAnimationFrame();
+}
+
+void Grid::CancelDrag() {
+    if (!pressing_ && !dragging_ && !scrollbarDragging_) return;
+    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
+    pressing_ = false;
+    dragging_ = false;
+    scrollbarDragging_ = false;
+    dragIndex_ = -1;
+    pressed_ = -1;
+    if (owner_) owner_->Repaint();
+}
+
+RECT Grid::NameRect(int index, const std::vector<Item>& items) const {
+    if (index < 0 || index >= static_cast<int>(items.size())) return RECT{};
+    const Metrics metrics = ComputeMetrics();
+    D2D1_POINT_2F pos{};
+    const auto posIt = cellPos_.find(items[static_cast<size_t>(index)].id);
+    pos = (posIt != cellPos_.end()) ? posIt->second : SlotTopLeft(index, metrics);
+    const float scale = owner_ ? owner_->Scale() : 1.0f;
+
+    RECT rect{};
+    rect.left = static_cast<LONG>(pos.x + 4.0f * scale);
+    rect.right = static_cast<LONG>(pos.x + metrics.cellW - 4.0f * scale);
+    rect.top = static_cast<LONG>(pos.y + kIconTop * scale + owner_->DisplayIconSize() + 3.0f * scale);
+    rect.bottom = static_cast<LONG>(rect.top + 20.0f * scale);
+    return rect;
+}
+
+} // namespace tb
