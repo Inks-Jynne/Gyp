@@ -262,14 +262,29 @@ const std::vector<Item>& MainWindow::CurrentItems() const {
 void MainWindow::SelectCategory(int index) {
     const auto& categories = model_.Categories();
     if (index < 0 || index >= static_cast<int>(categories.size())) return;
-    if (model_.GetSettings().lastCategoryId != categories[static_cast<size_t>(index)].id) {
-        model_.GetSettings().lastCategoryId = categories[static_cast<size_t>(index)].id;
+    const std::wstring& id = categories[static_cast<size_t>(index)].id;
+    const bool changed = model_.GetSettings().lastCategoryId != id;
+    if (changed) {
+        model_.GetSettings().lastCategoryId = id;
         ScheduleSave();
     }
-    grid_.OnCategoryChanged();
+    // Re-selecting the same category must not throw away the grid's scroll and
+    // layout: that reset is what made the selection look stale until a wheel event.
+    if (changed) grid_.OnCategoryChanged();
     sidebar_.EnsureIndexVisible(index);
+    sidebar_.RepaintRequested();
     RequestAnimationFrame();
     Repaint();
+}
+
+void MainWindow::SelectCategoryById(const std::wstring& id) {
+    const auto& categories = model_.Categories();
+    for (int i = 0; i < static_cast<int>(categories.size()); ++i) {
+        if (categories[static_cast<size_t>(i)].id == id) {
+            SelectCategory(i);
+            return;
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -358,6 +373,7 @@ void MainWindow::RequestAnimationFrame() {
         Repaint();
         return;
     }
+    frameRequested_ = true;
     if (!animationTimer_) {
         lastAnimationTick_ = ::GetTickCount64();
         // Without this Windows rounds WM_TIMER up to the ~15.6 ms clock tick,
@@ -376,6 +392,8 @@ void MainWindow::StopAnimationTimer() {
 }
 
 void MainWindow::TickAnimation() {
+    // Anything that asks for a frame while this one runs keeps the timer alive.
+    frameRequested_ = false;
     const ULONGLONG now = ::GetTickCount64();
     float dt = static_cast<float>(now - lastAnimationTick_) / 1000.0f;
     lastAnimationTick_ = now;
@@ -385,7 +403,11 @@ void MainWindow::TickAnimation() {
     bool active = grid_.Animate(dt, items);
     active = sidebar_.Animate(dt) || active;
     Repaint();
-    if (!active) StopAnimationTimer();
+    if (!active && !frameRequested_) {
+        // Nothing left to animate and nobody asked for another frame.
+        StopAnimationTimer();
+        Repaint();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1074,6 +1096,7 @@ void MainWindow::AddCategory() {
 
 void MainWindow::MoveCategoryTo(int from, int to) {
     model_.MoveCategory(from, to);
+    ScheduleSave();  // a reorder is worth persisting on its own
 }
 
 void MainWindow::MoveItemWithinCurrent(int from, int to) {

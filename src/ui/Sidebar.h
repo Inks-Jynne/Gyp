@@ -62,6 +62,7 @@ private:
     int hoverIndex_ = kHitNone;
     int pressedIndex_ = kHitNone;
     int dragIndex_ = kHitNone;
+    std::wstring dragCategoryId_;   // identity of the row being moved
     int insertIndex_ = 0;
     bool dragging_ = false;
     bool pressing_ = false;
@@ -70,6 +71,7 @@ private:
     POINT dragPoint_{};
     float dragGrabOffset_ = 0.0f;  // where inside the row the press happened
     float dragY_ = 0.0f;           // top of the floating row, in client coords
+    float dragTargetY_ = 0.0f;     // where the pointer wants it to be
     float dragShadow_ = 1.0f;      // shadow strength, fades on release
     bool dragSettling_ = false;    // sliding into the gap after the release
     int dragSettleTarget_ = 0;
@@ -81,6 +83,12 @@ private:
     // Animated selection pill: slides between rows and stretches while moving.
     float selY_ = -1.0f;
     float selStretch_ = 0.0f;
+    // Clock-driven tween state: independent of the animation timer, so a rapid
+    // switch can never leave the pill stranded between two rows.
+    float selFrom_ = -1.0f;
+    float selTo_ = -1.0f;
+    ULONGLONG selStart_ = 0;
+    void UpdatePill();
 
     std::unordered_map<std::wstring, float> rowShift_;
 };

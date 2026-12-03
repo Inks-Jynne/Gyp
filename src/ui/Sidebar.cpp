@@ -229,7 +229,10 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
         selStretch_ = 0.0f;
     }
 
-    const bool pillHidden = dragging_ && dragIndex_ >= 0 && dragIndex_ == currentIndex;
+    const bool pillHidden =
+        (dragging_ || dragSettling_) && dragIndex_ >= 0 && dragIndex_ == currentIndex;
+    if (currentIndex >= 0) UpdatePill();
+
     if (currentIndex >= 0 && selY_ >= 0.0f && selectedBrush && !pillHidden) {
         const float pad = kSidePadding * scale;
         // Directional deformation: the leading edge reaches out first, the trailing
@@ -430,7 +433,7 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
 
     for (int i = 0; i < count; ++i) {
         // The dragged row is drawn floating above the list instead.
-        if (dragging_ && i == dragIndex_) continue;
+        if ((dragging_ || dragSettling_) && i == dragIndex_) continue;
         const float shift = rowShift_.count(categories[i].id) ? rowShift_[categories[i].id] : 0.0f;
         RECT row = RowRect(i);
         row.top += static_cast<LONG>(shift);
@@ -467,7 +470,7 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
     }
 
     // The dragged row rides above everything else in the rail.
-    if (dragging_ && dragIndex_ >= 0 && dragIndex_ < count && fonts.category) {
+    if ((dragging_ || dragSettling_) && dragIndex_ >= 0 && dragIndex_ < count && fonts.category) {
         const int sourceIndex = dragIndex_;
         const float rowH = RowHeight();
         const float pad = kSidePadding * scale;
@@ -489,13 +492,29 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
             target->FillRoundedRectangle(D2D1::RoundedRect(floating, floatRadius, floatRadius),
                                          fill.Get());
         }
+        // The selection pill rides with the card (drawn over the opaque ground so
+        // its tint is actually visible), which keeps the open category obvious
+        // while it is being moved.
+        if (selectedBrush && dragIndex_ == currentIndex) {
+            target->FillRoundedRectangle(D2D1::RoundedRect(floating, floatRadius, floatRadius),
+                                         selectedBrush.Get());
+        }
         if (auto edge = MakeBrush(target, ColorWithAlpha(theme.glassSheen,
                                                          0.70f * dragShadow_ + 0.30f))) {
             target->DrawRoundedRectangle(D2D1::RoundedRect(floating, floatRadius, floatRadius),
                                          edge.Get(), 1.0f);
         }
-        // The accent marker stays with the open category, so the floating row is
-        // identified by its shadow and edge light alone.
+        // The accent marker follows the open category, which is the dragged row.
+        if (accentBrush && dragIndex_ == currentIndex) {
+            const float barWidth = 3.0f * scale;
+            const float barHeight = 16.0f * scale;
+            const float barX = floating.left + 3.0f * scale;
+            const float barY = (floating.top + floating.bottom) * 0.5f - barHeight * 0.5f;
+            target->FillRoundedRectangle(
+                D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barWidth, barY + barHeight),
+                                  barWidth * 0.5f, barWidth * 0.5f),
+                accentBrush.Get());
+        }
 
 
         const std::wstring& name = categories[static_cast<size_t>(sourceIndex)].name;
@@ -587,45 +606,26 @@ bool Sidebar::Animate(float dtSeconds) {
         scrollbarAlpha_ = alphaTarget;
     }
 
-    // Selection pill: rides with the list while scrolling, eases between rows
-    // when the selection changes, and stretches a little while travelling.
-    if (owner_) {
-        const int current = owner_->CurrentCategoryIndex();
-        if (current >= 0) {
-            const float shift = rowShift_.count(owner_->Categories()[static_cast<size_t>(current)].id)
-                                    ? rowShift_[owner_->Categories()[static_cast<size_t>(current)].id]
-                                    : 0.0f;
-            const float target = RowTop(current) + shift;
-            if (selY_ < 0.0f || scrollingNow) {
-                selY_ = target;
-                selStretch_ = 0.0f;
-                selTravel_ = 0.0f;
-            } else if (std::fabs(target - selY_) > 0.4f) {
-                selDirection_ = (target > selY_) ? 1.0f : -1.0f;
-                // 冰果冻 glides a little longer so the capsule reads as jelly.
-                const bool jelly = owner_ && owner_->GetTheme().jelly;
-                selY_ = Ease(selY_, target, dtSeconds, jelly ? 0.075f : 0.045f);
-                // Travel is measured against one row so the shape peaks mid-flight
-                // and is back to its resting shape on arrival.
-                selTravel_ = std::clamp(std::fabs(target - selY_) / RowHeight(), 0.0f, 1.0f);
-                active = true;
-            } else {
-                selY_ = target;
-                if (selTravel_ > 0.01f) {
-                    selTravel_ = Ease(selTravel_, 0.0f, dtSeconds);
-                    active = true;
-                } else {
-                    selTravel_ = 0.0f;
-                }
-            }
+    // Selection pill: clock-driven, see UpdatePill().
+    if (scrollingNow) {
+        selY_ = owner_ ? RowTop(std::max(0, owner_->CurrentCategoryIndex())) : selY_;
+        selFrom_ = selY_;
+        selTo_ = selY_;
+        selTravel_ = 0.0f;
+        selStretch_ = 0.0f;
+    }
+    UpdatePill();
+    if (std::fabs(selTo_ - selY_) > 0.4f) active = true;
 
-            const float stretchTarget = std::min(10.0f * Scale(), std::fabs(target - selY_) * 0.55f);
-            if (std::fabs(stretchTarget - selStretch_) > 0.2f) {
-                selStretch_ = Ease(selStretch_, stretchTarget, dtSeconds);
-                active = true;
-            } else {
-                selStretch_ = stretchTarget;
-            }
+    if (dragging_ && !dragSettling_) {
+        // A short, critically damped follow: the card trails the pointer by a few
+        // milliseconds, which reads as weight rather than latency.
+        if (std::fabs(dragTargetY_ - dragY_) > 0.3f) {
+            dragY_ = Ease(dragY_, dragTargetY_, dtSeconds, 0.022f);
+            active = true;
+        } else if (dragY_ != dragTargetY_) {
+            dragY_ = dragTargetY_;
+            active = true;
         }
     }
 
@@ -656,15 +656,13 @@ bool Sidebar::Animate(float dtSeconds) {
             active = true;
         }
         if (std::fabs(targetTop - dragY_) <= 0.5f && dragShadow_ <= 0.05f) {
-            const int from = dragIndex_;
-            const int to = dragSettleTarget_;
+            // Visual clean-up only: the order and the selection were committed on
+            // release, so nothing here may touch the model again.
             dragSettling_ = false;
             dragging_ = false;
             dragIndex_ = kHitNone;
-            rowShift_.clear();
             dragShadow_ = 1.0f;
-            if (from != to) owner_->MoveCategoryTo(from, to);
-            else owner_->Repaint();
+            if (owner_) owner_->Repaint();
             return false;
         }
     }
@@ -686,6 +684,58 @@ bool Sidebar::Animate(float dtSeconds) {
         }
     }
     return active;
+}
+
+void Sidebar::UpdatePill() {
+    if (!owner_) return;
+    const int current = owner_->CurrentCategoryIndex();
+    if (current < 0 || current >= static_cast<int>(owner_->Categories().size())) return;
+
+    const auto& cats = owner_->Categories();
+    const auto shiftIt = rowShift_.find(cats[static_cast<size_t>(current)].id);
+    const float shift = shiftIt != rowShift_.end() ? shiftIt->second : 0.0f;
+    const float target = RowTop(current) + shift;
+    const ULONGLONG now = ::GetTickCount64();
+
+    if (selY_ < 0.0f) {
+        selY_ = selFrom_ = selTo_ = target;
+        selStart_ = now;
+        selTravel_ = 0.0f;
+        selStretch_ = 0.0f;
+        return;
+    }
+
+    // While rows are being shifted by a drag the pill tracks them directly.
+    if (std::fabs(shift) > 0.1f) {
+        selY_ = selFrom_ = selTo_ = target;
+        selStart_ = now;
+        selTravel_ = 0.0f;
+        selStretch_ = 0.0f;
+        return;
+    }
+
+    if (std::fabs(target - selTo_) > 0.4f) {
+        // Start (or retarget) a tween from wherever the pill is right now, so a
+        // burst of clicks always continues from the visible position.
+        selFrom_ = selY_;
+        selTo_ = target;
+        selStart_ = now;
+        selDirection_ = (target >= selY_) ? 1.0f : -1.0f;
+    } else if (std::fabs(target - selTo_) > 0.0f) {
+        selTo_ = target;
+        selFrom_ = selY_;
+        selStart_ = now;
+    }
+
+    const float duration = owner_->GetTheme().jelly ? 0.26f : 0.16f;
+    const float t = std::clamp(static_cast<float>(now - selStart_) / 1000.0f / duration, 0.0f,
+                               1.0f);
+    const float k = 1.0f - (1.0f - t) * (1.0f - t);  // ease-out
+    selY_ = selFrom_ + (selTo_ - selFrom_) * k;
+    if (t >= 1.0f) selY_ = selTo_;
+    selTravel_ = std::clamp(std::fabs(selTo_ - selY_) / RowHeight(), 0.0f, 1.0f);
+    selStretch_ = std::min(10.0f * Scale(), std::fabs(selTo_ - selY_) * 0.55f);
+    if (t < 1.0f) owner_->RequestAnimationFrame();
 }
 
 void Sidebar::OnMouseMove(POINT clientPt) {
@@ -713,18 +763,30 @@ void Sidebar::OnMouseMove(POINT clientPt) {
             dragIndex_ = pressedIndex_;
             insertIndex_ = dragIndex_;
             dragSettling_ = false;
+            const auto& cats = owner_ ? owner_->Categories() : std::vector<Category>();
+            if (pressedIndex_ >= 0 && pressedIndex_ < static_cast<int>(cats.size())) {
+                dragCategoryId_ = cats[static_cast<size_t>(pressedIndex_)].id;
+            }
             dragGrabOffset_ = static_cast<float>(pressPoint_.y) - RowTop(pressedIndex_);
             dragY_ = RowTop(pressedIndex_);
+            dragTargetY_ = dragY_;
             dragShadow_ = 1.0f;
+            hoverIndex_ = kHitNone;   // no second ground under the pointer
+            hoverPlus_ = false;
+            // Picking a tab up also makes it the open category, so the pill and
+            // the grid follow the row being moved.
+            if (owner_) owner_->SelectCategory(dragIndex_);
             if (owner_) owner_->RequestAnimationFrame();
         }
     }
     if (dragging_ && !dragSettling_) {
         dragPoint_ = clientPt;
         // Only the vertical axis follows the pointer; the text keeps its left edge.
+        // The float is eased toward this target in Animate() so fast pointer
+        // moves glide instead of stepping.
         const float top = static_cast<float>(clientPt.y) - dragGrabOffset_;
-        dragY_ = std::clamp(top, ScrollAreaTop() - RowHeight() * 0.5f,
-                            ScrollAreaTop() + ScrollAreaHeight() - RowHeight() * 0.5f);
+        dragTargetY_ = std::clamp(top, ScrollAreaTop() - RowHeight() * 0.5f,
+                                  ScrollAreaTop() + ScrollAreaHeight() - RowHeight() * 0.5f);
         // Near the ends of the rail the list scrolls itself, faster the closer
         // the pointer gets to the edge.
         const float edge = 34.0f * Scale();
@@ -768,6 +830,15 @@ bool Sidebar::OnLeftButtonDown(POINT clientPt) {
     const int hit = HitTest(clientPt);
     if (hit == kHitNone) return false;
 
+    // A new press ends any hand-off in flight: the model is already committed, so
+    // only the floating card has to disappear.
+    if (dragSettling_) {
+        dragSettling_ = false;
+        dragIndex_ = kHitNone;
+        dragShadow_ = 1.0f;
+        if (owner_) owner_->Repaint();
+    }
+
     // If we do not hold the mouse capture, any press/drag still marked as active
     // is left over from an interaction whose mouse-up we never saw (focus stolen,
     // capture lost). Clear it, otherwise this click is treated as the tail of an
@@ -798,15 +869,36 @@ bool Sidebar::OnLeftButtonUp(POINT clientPt) {
     const int insertIndex = insertIndex_;
 
     if (wasDragging && dragIndex >= 0) {
-        // Keep the floating row alive: it slides into the gap, then the move is
-        // committed exactly once. The list holds the shifted layout meanwhile.
+        // Commit at once: the order is what the preview showed and the selection
+        // follows by category id, so a click arriving milliseconds later already
+        // sees the final list. Everything below is purely visual.
         pressing_ = false;
         pressedIndex_ = kHitNone;
-        dragSettleTarget_ = insertIndex;
-        insertIndex_ = insertIndex;
-        dragIndex_ = dragIndex;
-        dragSettling_ = true;
-        if (owner_) owner_->RequestAnimationFrame();
+        dragging_ = false;
+        rowShift_.clear();
+
+        const int count = owner_ ? static_cast<int>(owner_->Categories().size()) : 0;
+        const int to = std::clamp(insertIndex, 0, std::max(0, count - 1));
+        if (dragIndex != to && owner_) owner_->MoveCategoryTo(dragIndex, to);
+        if (!dragCategoryId_.empty() && owner_) owner_->SelectCategoryById(dragCategoryId_);
+
+        if (owner_ && owner_->AnimationsEnabled() && dragIndex != to) {
+            // The floating card is now the only copy of that row; it glides into
+            // the slot the model already placed it in.
+            dragIndex_ = to;
+            insertIndex_ = to;
+            dragSettleTarget_ = to;
+            dragSettling_ = true;
+            dragShadow_ = 1.0f;
+            owner_->RequestAnimationFrame();
+        } else {
+            dragIndex_ = kHitNone;
+            insertIndex_ = 0;
+            dragSettling_ = false;
+            dragShadow_ = 1.0f;
+            if (owner_) owner_->Repaint();
+        }
+        dragCategoryId_.clear();
         return true;
     }
 

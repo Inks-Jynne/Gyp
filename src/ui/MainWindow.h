@@ -39,6 +39,8 @@ public:
     // ---- services used by the views -------------------------------------
     const Theme& GetTheme() const { return theme_; }
     bool AnimationsEnabled() const { return animationsEnabled_; }
+    // True while the animation timer is running; used to react to rapid input.
+    bool FrameScheduled() const { return animationTimer_ != 0; }
     IDWriteFactory* DWrite() const { return dwriteFactory_.Get(); }
     float Scale() const { return scale_; }
     int IconSize() const { return iconPx_; }        // cache bucket in pixels
@@ -54,6 +56,7 @@ public:
 
     // ---- actions the views trigger --------------------------------------
     void SelectCategory(int index);
+    void SelectCategoryById(const std::wstring& id);
     void Repaint();
     void BeginRenameCategory(int index);
     void BeginRenameItem(int index);
@@ -212,6 +215,7 @@ private:
     bool externalDrag_ = false;
     int externalDropCategory_ = -1;
     UINT_PTR dropWatchTimer_ = 0;
+    bool frameRequested_ = false;  // set by RequestAnimationFrame during a tick
     ULONGLONG lastDropTick_ = 0;
 
     std::shared_ptr<std::atomic<bool>> aliveFlag_ = std::make_shared<std::atomic<bool>>(true);
