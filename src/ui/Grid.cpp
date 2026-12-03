@@ -112,6 +112,8 @@ void Grid::SnapToLayout(const std::vector<Item>& items) {
 }
 
 void Grid::OnCategoryChanged() {
+    settling_ = false;
+    settleItemId_.clear();
     cellPos_.clear();
     hoverAlpha_.clear();
     flash_.clear();
@@ -224,8 +226,10 @@ int Grid::HitTestIndex(POINT clientPt, const std::vector<Item>& items) const {
 
 int Grid::SlotIndexAt(POINT clientPt, const std::vector<Item>& items) const {
     const Metrics metrics = ComputeMetrics();
-    const float x = static_cast<float>(clientPt.x) - rect_.left - metrics.pad;
-    const float y = static_cast<float>(clientPt.y) - rect_.top - metrics.pad + scroll_;
+    // Same origin, columns, gap and scroll as SlotTopLeft(): preview, hit
+    // testing and the drop all read one grid.
+    const float x = static_cast<float>(clientPt.x) - metrics.originX;
+    const float y = static_cast<float>(clientPt.y) - metrics.originY + scroll_;
     if (x < 0.0f || y < 0.0f) return 0;
     const int column = static_cast<int>(x / (metrics.cellW + metrics.gap));
     const int row = static_cast<int>(y / (metrics.cellH + metrics.gap));
@@ -234,9 +238,26 @@ int Grid::SlotIndexAt(POINT clientPt, const std::vector<Item>& items) const {
 }
 
 int Grid::ComputeInsertIndex(POINT clientPt, const std::vector<Item>& items) const {
-    // The dragged cell leaves a hole and the others shift into it, so the slot
-    // under the pointer is exactly the index the item lands on (4.3).
-    return SlotIndexAt(clientPt, items);
+    (void)clientPt;
+    // Judge by the centre of the floating card, not by the pointer: grabbing the
+    // left or the right edge of an icon then feels the same.
+    const Metrics metrics = ComputeMetrics();
+    const POINT centre{static_cast<LONG>(dragOrigin_.x + metrics.cellW * 0.5f),
+                       static_cast<LONG>(dragOrigin_.y + metrics.cellH * 0.5f)};
+    const int candidate = SlotIndexAt(centre, items);
+    if (insertIndex_ == candidate || insertIndex_ < 0) return candidate;
+
+    // Hysteresis: only leave the current slot once the centre is clearly closer to
+    // the candidate's centre, so hovering near a boundary cannot flicker.
+    const auto distanceTo = [&](int slot) {
+        const D2D1_POINT_2F pos = SlotTopLeft(slot, metrics);
+        const float dx = centre.x - (pos.x + metrics.cellW * 0.5f);
+        const float dy = centre.y - (pos.y + metrics.cellH * 0.5f);
+        return std::fabs(dx) + std::fabs(dy);
+    };
+    const float buffer = metrics.cellW * 0.14f;
+    if (distanceTo(candidate) + buffer < distanceTo(insertIndex_)) return candidate;
+    return insertIndex_;
 }
 
 bool Grid::IsMissingItem(const Item& item) {
@@ -535,6 +556,12 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
                                                  posIt->second.y + metrics.cellH);
             if (cell.bottom < rect_.top - metrics.cellH || cell.top > rect_.bottom + metrics.cellH) continue;
 
+            // While a released card is still gliding in, its final cell stays empty
+            // and the flight card is the only copy on screen.
+            if (settling_ && item.id == settleItemId_) {
+                knownItems_[item.id] = item;
+                continue;
+            }
             const float hoverAlpha = hoverAlpha_.count(item.id) ? hoverAlpha_[item.id] : 0.0f;
             const float flash = flash_.count(item.id) ? flash_[item.id] : 0.0f;
             const float contentAlpha = IsMissingItem(item) ? 0.4f : 1.0f;
@@ -550,45 +577,140 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
         }
     }
 
-    // The dragged cell follows the cursor at 80% opacity.
+    // The dragged card rides above the grid: icon and name move together, with a
+    // faint rounded ground and a soft shadow and nothing else.
+    // Advance the release glide: pure function of elapsed time, ease-out over
+    // 130 ms. The grid cell it belongs to is already committed and stays empty
+    // until the card lands.
+    if (settling_) {
+        const int slot = std::clamp(settleSlot_, 0,
+                                    std::max(0, static_cast<int>(items.size()) - 1));
+        const D2D1_POINT_2F landing = SlotTopLeft(slot, metrics);
+        const float elapsed = static_cast<float>(::GetTickCount64() - settleTick_) / 1000.0f;
+        const float t = std::clamp(elapsed / 0.13f, 0.0f, 1.0f);
+        const float k = 1.0f - (1.0f - t) * (1.0f - t);
+        dragOrigin_.x = settleFrom_.x + (landing.x - settleFrom_.x) * k;
+        dragOrigin_.y = settleFrom_.y + (landing.y - settleFrom_.y) * k;
+        if (t >= 1.0f) {
+            settling_ = false;
+            settleItemId_.clear();
+            cellPos_[items[static_cast<size_t>(slot)].id] = landing;
+        } else if (owner_) {
+            owner_->RequestAnimationFrame();
+        }
+    }
+
+    const Item* flightItem = nullptr;
     if (dragging_ && dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items.size())) {
-        const Item& item = items[static_cast<size_t>(dragIndex_)];
+        flightItem = &items[static_cast<size_t>(dragIndex_)];
+    } else if (settling_ && !settleItemId_.empty()) {
+        auto it = knownItems_.find(settleItemId_);
+        if (it != knownItems_.end()) flightItem = &it->second;
+    }
+    if (flightItem) {
+        const Item& item = *flightItem;
         const D2D1_RECT_F cell = D2D1::RectF(dragOrigin_.x, dragOrigin_.y,
                                              dragOrigin_.x + metrics.cellW,
                                              dragOrigin_.y + metrics.cellH);
-        Microsoft::WRL::ComPtr<ID2D1Layer> layer;
-        bool pushed = false;
-        if (SUCCEEDED(target->CreateLayer(&layer)) && layer) {
-            const D2D1_LAYER_PARAMETERS params =
-                D2D1::LayerParameters(cell, nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
-                                      D2D1::Matrix3x2F::Identity(), 0.8f, nullptr,
-                                      D2D1_LAYER_OPTIONS_NONE);
-            target->PushLayer(params, layer.Get());
-            pushed = true;
+        const float radius = 10.0f * owner_->Scale();
+
+        if (auto shadow = CachedBrush(target, D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.14f))) {
+            const D2D1_RECT_F under = D2D1::RectF(cell.left + 1.0f, cell.top + 3.0f,
+                                                  cell.right + 1.0f, cell.bottom + 3.5f);
+            target->FillRoundedRectangle(D2D1::RoundedRect(under, radius, radius), shadow);
         }
-        DrawCell(target, fonts, item, cell, 1.0f, 1.0f, false, 0.0f);
-        if (pushed) target->PopLayer();
+        const D2D1_COLOR_F hoverBase = owner_->GetTheme().hover;
+        const D2D1_COLOR_F groundColour =
+            D2D1::ColorF(hoverBase.r, hoverBase.g, hoverBase.b, std::min(1.0f, hoverBase.a * 1.8f));
+        if (auto ground = CachedBrush(target, groundColour)) {
+            target->FillRoundedRectangle(D2D1::RoundedRect(cell, radius, radius), ground);
+        }
+        DrawCell(target, fonts, item, cell, 1.0f, 0.0f, false, 0.0f);
     }
     target->PopAxisAlignedClip();
 
-    // External drop: 2px accent dashed frame (4.3).
-    if (externalHover_) {
-        if (!dashStyle_ && owner_->D2DFactory()) {
-            const FLOAT dashes[] = {4.0f, 3.0f};
-            owner_->D2DFactory()->CreateStrokeStyle(
-                D2D1::StrokeStyleProperties(D2D1_CAP_STYLE_FLAT, D2D1_CAP_STYLE_FLAT,
-                                            D2D1_CAP_STYLE_FLAT, D2D1_LINE_JOIN_MITER, 10.0f,
-                                            D2D1_DASH_STYLE_CUSTOM, 0.0f),
-                dashes, 2, &dashStyle_);
+    // External drop: a borderless rounded receive zone that fades in, with a hint
+    // pill naming the category the files will land in.
+    // The fade is a pure function of the clock, so it behaves the same whether or
+    // not windows animations are enabled: about 120 ms in, 120 ms out.
+    {
+        const ULONGLONG now = ::GetTickCount64();
+        const float window = 0.12f;
+        if (externalHover_) {
+            if (dropShownAt_ == 0) dropShownAt_ = now;
+            dropHiddenAt_ = 0;
+            dropAlpha_ = std::clamp(static_cast<float>(now - dropShownAt_) / 1000.0f / window,
+                                    0.0f, 1.0f);
+        } else {
+            dropShownAt_ = 0;
+            if (dropAlpha_ > 0.0f) {
+                if (dropHiddenAt_ == 0) dropHiddenAt_ = now;
+                dropAlpha_ = std::clamp(
+                    1.0f - static_cast<float>(now - dropHiddenAt_) / 1000.0f / window, 0.0f, 1.0f);
+            }
         }
-        const float inset = 1.0f;
-        const D2D1_RECT_F frame = D2D1::RectF(rect_.left + inset, rect_.top + inset,
+        if (dropAlpha_ > 0.001f && dropAlpha_ < 0.999f && owner_) {
+            owner_->RequestAnimationFrame();
+        }
+    }
+
+    if (dropAlpha_ > 0.01f) {
+        const float scale = owner_->Scale();
+        const Theme& theme = owner_->GetTheme();
+        const float inset = 12.0f * scale;
+        const float radius = 12.0f * scale;
+        const D2D1_RECT_F zone = D2D1::RectF(rect_.left + inset, rect_.top + inset,
                                              rect_.right - inset, rect_.bottom - inset);
-        ID2D1SolidColorBrush* accent = CachedBrush(target, owner_->GetTheme().accent);
-        if (accent)
-            target->DrawRoundedRectangle(
-                D2D1::RoundedRect(frame, 6.0f * owner_->Scale(), 6.0f * owner_->Scale()), accent,
-                2.0f, dashStyle_.Get());
+
+        if (zone.right > zone.left + 8.0f && zone.bottom > zone.top + 8.0f) {
+            if (auto tint = CachedBrush(target, ColorWithAlpha(theme.accent,
+                                                               0.16f * dropAlpha_))) {
+                target->FillRoundedRectangle(D2D1::RoundedRect(zone, radius, radius), tint);
+            }
+
+            if (!dropCategoryName_.empty() && fonts.item && fonts.caption) {
+                // Pill: slightly opaque ground so the text reads on any wallpaper.
+                const std::wstring hint = L"\u677e\u5f00\u4ee5\u6dfb\u52a0\u5230\u300c" +
+                                          dropCategoryName_ + L"\u300d";
+                Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(owner_->DWrite()->CreateTextLayout(
+                        hint.c_str(), static_cast<UINT32>(hint.size()), fonts.caption.Get(),
+                        600.0f * scale, 40.0f * scale, layout.GetAddressOf())) &&
+                    layout) {
+                    DWRITE_TEXT_METRICS textMetrics{};
+                    layout->GetMetrics(&textMetrics);
+                    const float padX = 12.0f * scale;
+                    const float padY = 6.0f * scale;
+                    const float pillW = textMetrics.width + padX * 2.0f;
+                    const float pillH = textMetrics.height + padY * 2.0f;
+                    const float cx = (zone.left + zone.right) * 0.5f;
+                    const float bottom = zone.bottom - 10.0f * scale;
+                    const D2D1_RECT_F pill = D2D1::RectF(cx - pillW * 0.5f, bottom - pillH,
+                                                         cx + pillW * 0.5f, bottom);
+                    const float pillRadius = pillH * 0.5f;
+
+                    if (auto ground = CachedBrush(
+                            target, ColorWithAlpha(theme.menuFill, 0.94f * dropAlpha_))) {
+                        target->FillRoundedRectangle(
+                            D2D1::RoundedRect(pill, pillRadius, pillRadius), ground);
+                    }
+                    if (auto edge = CachedBrush(
+                            target, ColorWithAlpha(theme.menuBorder, 0.9f * dropAlpha_))) {
+                        target->DrawRoundedRectangle(
+                            D2D1::RoundedRect(pill, pillRadius, pillRadius), edge, 1.0f);
+                    }
+                    if (auto text = CachedBrush(target, ColorWithAlpha(theme.text,
+                                                                       dropAlpha_))) {
+                        layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        target->DrawTextW(hint.c_str(), static_cast<UINT32>(hint.size()),
+                                          fonts.caption.Get(),
+                                          D2D1::RectF(pill.left + padX, pill.top, pill.right - padX,
+                                                      pill.bottom),
+                                          text);
+                    }
+                }
+            }
+        }
     }
 
     DrawScrollbar(target, metrics, static_cast<int>(items.size()));
@@ -596,6 +718,22 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
 
 bool Grid::Animate(float dtSeconds, const std::vector<Item>& items) {
     bool active = false;
+
+    // Release: the order is already committed, so this only glides the floating
+    // card into the slot it now occupies. Driven by the clock in Paint(), which
+    // makes it independent of whether the animation timer happens to be running.
+    if (settling_) active = true;
+
+    // External-drop zone keeps the animation loop alive while it is fading.
+    const float dropTarget = externalHover_ ? 1.0f : 0.0f;
+    if (std::fabs(dropAlpha_ - dropTarget) > 0.001f) active = true;
+    if (std::fabs(dropAlpha_ - dropTarget) > 0.01f) {
+        dropAlpha_ = Ease(dropAlpha_, dropTarget, dtSeconds, 0.030f);
+        active = true;
+    } else if (dropAlpha_ != dropTarget) {
+        dropAlpha_ = dropTarget;
+        active = true;
+    }
     if (std::fabs(scrollTarget_ - scroll_) > 0.5f) {
         scroll_ = Ease(scroll_, scrollTarget_, dtSeconds, 0.05f);
         active = true;
@@ -680,6 +818,11 @@ void Grid::OnMouseMove(POINT clientPt, const std::vector<Item>& items) {
         const int dx = std::abs(clientPt.x - pressPoint_.x);
         const int dy = std::abs(clientPt.y - pressPoint_.y);
         if (dx > ::GetSystemMetrics(SM_CXDRAG) || dy > ::GetSystemMetrics(SM_CYDRAG)) {
+            // Grabbing again immediately: end the previous hand-off at once so the
+            // new drag starts from the tile under the cursor.
+            settling_ = false;
+            settleItemId_.clear();
+            selected_ = -1;  // a drag is not a selection
             dragging_ = true;
             dragIndex_ = pressed_;
             insertIndex_ = dragIndex_;
@@ -739,6 +882,17 @@ void Grid::OnMouseLeave() {
 bool Grid::OnLeftButtonDown(POINT clientPt, const std::vector<Item>& items) {
     if (!PointInRectF(rect_, clientPt)) return false;
 
+    // Same guard as the sidebar: a press without capture is a stale interaction.
+    if (owner_ && ::GetCapture() != owner_->Handle()) {
+        pressing_ = false;
+        dragging_ = false;
+        settling_ = false;
+        settleItemId_.clear();
+        scrollbarDragging_ = false;
+        dragIndex_ = -1;
+        pressed_ = -1;
+    }
+
     const Metrics metrics = ComputeMetrics();
     D2D1_RECT_F track{};
     D2D1_RECT_F thumb{};
@@ -795,21 +949,47 @@ bool Grid::OnLeftButtonUp(POINT clientPt, const std::vector<Item>& items) {
 
     const bool wasDragging = dragging_;
     const int dragIndex = dragIndex_;
-    const int insertIndex = insertIndex_;
     const int pressed = pressed_;
-    dragging_ = false;
     pressing_ = false;
-    dragIndex_ = -1;
     pressed_ = -1;
 
     if (wasDragging && dragIndex >= 0) {
         const int category = owner_->SidebarHitTest(clientPt);
         if (category >= 0) {
+            // Moving to another category still commits at once.
+            dragging_ = false;
+            dragIndex_ = -1;
             owner_->DropItemOnCategory(dragIndex, category);
         } else {
-            owner_->MoveItemWithinCurrent(dragIndex, insertIndex);
+            // Commit the order right away so a second drag can start on the tile
+            // the user is looking at; the animation only finishes the picture.
+            const std::wstring movingId =
+                dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items.size())
+                    ? items[static_cast<size_t>(dragIndex_)].id
+                    : std::wstring();
+            dragging_ = false;
+            dragIndex_ = -1;
+            owner_->MoveItemWithinCurrent(dragIndex, insertIndex_);
+
+            const bool animate = owner_->AnimationsEnabled();
+            if (animate && !movingId.empty()) {
+                settleItemId_ = movingId;
+                settleSlot_ = insertIndex_;
+                settleFrom_ = dragOrigin_;
+                settling_ = true;
+                settleTick_ = ::GetTickCount64();
+                owner_->RequestAnimationFrame();
+            } else {
+                settling_ = false;
+                settleItemId_.clear();
+            }
         }
-    } else if (pressed >= 0) {
+    } else {
+        dragging_ = false;
+        dragIndex_ = -1;
+    }
+
+    if (!wasDragging && pressed >= 0) {
         const int hit = HitTestIndex(clientPt, items);
         if (hit == pressed) {
             selected_ = hit;
@@ -919,10 +1099,23 @@ void Grid::EnsureSelectionVisible(const std::vector<Item>& items) {
     owner_->RequestAnimationFrame();
 }
 
-void Grid::SetExternalDropHover(bool hover) {
-    if (externalHover_ == hover) return;
+void Grid::SetExternalDropHover(bool hover, const std::wstring& categoryName) {
+    dropCategoryName_ = categoryName;
+    if (externalHover_ == hover) {
+        // Same zone: keep the alpha, but the name may have changed.
+        if (owner_) owner_->Repaint();
+        return;
+    }
     externalHover_ = hover;
-    if (owner_) owner_->Repaint();
+    if (hover) {
+        dropShownAt_ = 0;
+    } else {
+        dropHiddenAt_ = 0;
+    }
+    if (owner_) {
+        owner_->RequestAnimationFrame();
+        owner_->Repaint();
+    }
 }
 
 void Grid::FlashItem(const std::wstring& itemId) {
@@ -931,12 +1124,15 @@ void Grid::FlashItem(const std::wstring& itemId) {
 }
 
 void Grid::CancelDrag() {
-    if (!pressing_ && !dragging_ && !scrollbarDragging_) return;
+    if (!pressing_ && !dragging_ && !settling_ && !scrollbarDragging_) return;
     if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
     pressing_ = false;
     dragging_ = false;
+    settling_ = false;
+    settleItemId_.clear();
     scrollbarDragging_ = false;
     dragIndex_ = -1;
+    insertIndex_ = 0;
     pressed_ = -1;
     if (owner_) owner_->Repaint();
 }

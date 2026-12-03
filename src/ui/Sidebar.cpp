@@ -767,6 +767,17 @@ void Sidebar::OnMouseLeave() {
 bool Sidebar::OnLeftButtonDown(POINT clientPt) {
     const int hit = HitTest(clientPt);
     if (hit == kHitNone) return false;
+
+    // If we do not hold the mouse capture, any press/drag still marked as active
+    // is left over from an interaction whose mouse-up we never saw (focus stolen,
+    // capture lost). Clear it, otherwise this click is treated as the tail of an
+    // old drag and the category never switches.
+    if (owner_ && ::GetCapture() != owner_->Handle()) {
+        pressing_ = false;
+        dragging_ = false;
+        dragIndex_ = kHitNone;
+        rowShift_.clear();
+    }
     SetCapture(owner_->Handle());
     pressedIndex_ = hit;
     pressing_ = true;

@@ -38,6 +38,7 @@ public:
 
     // ---- services used by the views -------------------------------------
     const Theme& GetTheme() const { return theme_; }
+    bool AnimationsEnabled() const { return animationsEnabled_; }
     IDWriteFactory* DWrite() const { return dwriteFactory_.Get(); }
     float Scale() const { return scale_; }
     int IconSize() const { return iconPx_; }        // cache bucket in pixels

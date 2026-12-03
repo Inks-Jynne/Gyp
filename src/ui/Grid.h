@@ -40,7 +40,8 @@ public:
     void CancelDrag();
 
     bool IsDragging() const { return dragging_; }
-    void SetExternalDropHover(bool hover);
+    // External file drag: a borderless rounded receive zone plus a hint pill.
+    void SetExternalDropHover(bool hover, const std::wstring& categoryName);
     void FlashItem(const std::wstring& itemId);
     void EnsureSelectionVisible(const std::vector<Item>& items);
     int SelectedIndex() const { return selected_; }
@@ -96,12 +97,21 @@ private:
     int dragIndex_ = -1;
     int insertIndex_ = 0;
     bool dragging_ = false;
+    bool settling_ = false;          // visual hand-off after the release
+    ULONGLONG settleTick_ = 0;       // start of the settle animation
+    std::wstring settleItemId_;      // item that is still flying into its slot
+    int settleSlot_ = 0;             // the slot it now occupies
+    D2D1_POINT_2F settleFrom_{};     // where the card was at release
     bool pressing_ = false;
     POINT pressPoint_{};
     D2D1_POINT_2F dragOrigin_{};
     D2D1_POINT_2F dragOffset_{};
 
     bool externalHover_ = false;
+    float dropAlpha_ = 0.0f;          // 0 hidden, 1 fully faded in
+    ULONGLONG dropShownAt_ = 0;       // when the zone started fading in
+    ULONGLONG dropHiddenAt_ = 0;      // when it started fading out
+    std::wstring dropCategoryName_;   // shown in the hint pill
     bool scrollbarHover_ = false;
     bool scrollbarDragging_ = false;
     float scrollbarGrab_ = 0.0f;
@@ -123,7 +133,7 @@ private:
     std::unordered_map<unsigned int, Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>> brushes_;
     ID2D1RenderTarget* brushTarget_ = nullptr;
     std::unordered_map<std::wstring, bool> missingCache_;
-    Microsoft::WRL::ComPtr<ID2D1StrokeStyle> dashStyle_;
+
 };
 
 } // namespace tb

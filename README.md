@@ -49,7 +49,7 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 
 ## 快速开始
 
-1. 从 [Releases](../../releases) 下载 `Gyp-<版本>-win64.zip`，解压到任意文件夹。
+1. 从 [Releases](../../releases) 下载 `Gyp-1.0.1-win64.zip`，解压到任意文件夹。
 2. 双击 `Gyp.exe`。首次启动会自动创建「常用」分类，数据写在 `%APPDATA%\Gyp\data.json`。
 3. 把快捷方式拖进窗口，或右键空白处添加。
 

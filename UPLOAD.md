@@ -19,7 +19,7 @@
 ```powershell
 git init
 git add .
-git commit -m "Initial commit: Gyp 1.0.0"
+git commit -m "Initial commit: Gyp 1.0.1"
 git branch -M main
 git remote add origin https://github.com/<你的用户名>/Gyp.git
 git push -u origin main
@@ -40,8 +40,8 @@ git push -u origin main
 ## 4. 发 Release
 
 1. 仓库右侧 **Releases → Draft a new release**；
-2. **Choose a tag**：填 `v1.0.0`，点 **Create new tag**；
-3. **Release title**：`Gyp 1.0.0`；
+2. **Choose a tag**：填 `v1.0.1`，点 **Create new tag**；
+3. **Release title**：`Gyp 1.0.1`；
 4. **Describe this release**（可直接用下面这段）：
 
 ```markdown
@@ -53,10 +53,10 @@ git push -u origin main
 - 窗口透明度、全局热键、单文件无运行库依赖
 - 移除可撤销、编辑草稿在切窗口后保留、键盘全流程可用
 
-下载 `Gyp-1.0.0-win64.zip`，解压双击 Gyp.exe 即可，无需安装。
+下载 `Gyp-1.0.1-win64.zip`，解压双击 Gyp.exe 即可，无需安装。
 ```
 
-5. **Attach binaries**：拖入 `release/Gyp-1.0.0-win64.zip`；
+5. **Attach binaries**：拖入 `release/Gyp-1.0.1-win64.zip`；
 6. 勾选 **Set as the latest release**，点 **Publish release**。
 
 ## 5. 发布后自检

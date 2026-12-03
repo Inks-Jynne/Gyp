@@ -1080,7 +1080,10 @@ void MainWindow::MoveItemWithinCurrent(int from, int to) {
     const Category* category = CurrentCategory();
     if (!category) return;
     if (model_.MoveItemWithin(category->id, from, to)) {
-        grid_.SetSelectedIndex(std::clamp(to, 0, static_cast<int>(category->items.size()) - 1));
+        // Dropping a tile must not leave it highlighted: the order changed, the
+        // user's selection did not (that is a keyboard/click concept).
+        grid_.SetSelectedIndex(-1);
+        Repaint();
     }
 }
 
@@ -1640,14 +1643,20 @@ void MainWindow::OnDropDragOver(POINT screenPt) {
     lastDropTick_ = ::GetTickCount64();
     if (!dropWatchTimer_) dropWatchTimer_ = ::SetTimer(window_, kDropWatchTimer, 250, nullptr);
 
+    // Only one receive target at a time: a sidebar row, or the grid zone.
     const int category = sidebar_.HitTest(clientPt);
     if (category != externalDropCategory_) {
         externalDropCategory_ = category;
         sidebar_.SetDropHighlight(category);
     }
-    grid_.SetExternalDropHover(category < 0 &&
-                               static_cast<float>(clientPt.x) >= SidebarWidth() &&
-                               static_cast<float>(clientPt.y) >= kTitleHeight * scale_);
+    const bool overGrid = category < 0 &&
+                          static_cast<float>(clientPt.x) >= SidebarWidth() &&
+                          static_cast<float>(clientPt.y) >= kTitleHeight * scale_;
+    std::wstring targetName;
+    if (overGrid) {
+        if (const Category* current = CurrentCategory()) targetName = current->name;
+    }
+    grid_.SetExternalDropHover(overGrid, targetName);
     Repaint();
 }
 
@@ -1660,7 +1669,7 @@ void MainWindow::OnDropLeave() {
     externalDrag_ = false;
     externalDropCategory_ = -1;
     sidebar_.SetDropHighlight(-1);
-    grid_.SetExternalDropHover(false);
+    grid_.SetExternalDropHover(false, std::wstring());
     Repaint();
 }
 
@@ -1904,8 +1913,15 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_ACTIVATE:
-        // Coming back to Gyp raises any edit panel that was left open.
-        if (LOWORD(wParam) != WA_INACTIVE) ui::BringEditPanelToFront();
+        if (LOWORD(wParam) == WA_INACTIVE) {
+            // Alt+Tab during a press or drag would otherwise leave the mouse-up
+            // unhandled and the next click would be read as the tail of that drag.
+            sidebar_.CancelDrag();
+            grid_.CancelDrag();
+        } else {
+            // Coming back to Gyp raises any edit panel that was left open.
+            ui::BringEditPanelToFront();
+        }
         return 0;
     case WM_KEYDOWN:
         OnKeyDown(wParam, (::GetKeyState(VK_CONTROL) & 0x8000) != 0,
