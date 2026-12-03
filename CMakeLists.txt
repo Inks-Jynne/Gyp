@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Gyp VERSION 1.0.1 LANGUAGES CXX RC)
+project(Gyp VERSION 1.0.2 LANGUAGES CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "Gyp is a Windows-only MSVC project.")
@@ -63,7 +63,7 @@ target_compile_definitions(Gyp PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
   _CRT_SECURE_NO_WARNINGS
   WINVER=0x0A00 _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000000
-  GYP_VERSION_STRING=L"1.0.1"
+  GYP_VERSION_STRING=L"1.0.2"
 )
 
 target_compile_options(Gyp PRIVATE /utf-8 /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /EHsc /GR-)
