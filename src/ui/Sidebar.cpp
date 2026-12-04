@@ -10,6 +10,8 @@ namespace {
 
 constexpr float kRowHeight = 36.0f;
 constexpr float kSidePadding = 8.0f;
+// One duration for the landing card and for the rows that follow it.
+constexpr float kSettleSeconds = 0.16f;
 constexpr float kTopPadding = 8.0f;
 constexpr float kRadius = 6.0f;
 constexpr float kPlusHeight = 36.0f;
@@ -644,24 +646,30 @@ bool Sidebar::Animate(float dtSeconds) {
     }
 
     if (dragSettling_ && owner_) {
+        // Clock-driven landing so it shares one timeline with the rows that are
+        // still easing into their new positions: same duration, same curve.
         const float targetTop = RowTop(dragSettleTarget_);
-        if (std::fabs(targetTop - dragY_) > 0.5f) {
-            dragY_ = Ease(dragY_, targetTop, dtSeconds, 0.035f);  // ~120 ms
+        if (settleTick_ == 0) {
+            settleTick_ = ::GetTickCount64();
+            dragSettleFromY_ = dragY_;
+        }
+        const float t = std::clamp(static_cast<float>(::GetTickCount64() - settleTick_) / 1000.0f /
+                                       kSettleSeconds,
+                                   0.0f, 1.0f);
+        const float k = 1.0f - std::pow(1.0f - t, 3.0f);  // ease-out cubic
+        dragY_ = dragSettleFromY_ + (targetTop - dragSettleFromY_) * k;
+        dragShadow_ = 1.0f - k;
+        if (t < 1.0f) {
             active = true;
         } else {
-            dragY_ = targetTop;
-        }
-        if (dragShadow_ > 0.0f) {
-            dragShadow_ = Ease(dragShadow_, 0.0f, dtSeconds, 0.035f);
-            active = true;
-        }
-        if (std::fabs(targetTop - dragY_) <= 0.5f && dragShadow_ <= 0.05f) {
             // Visual clean-up only: the order and the selection were committed on
             // release, so nothing here may touch the model again.
+            dragY_ = targetTop;
             dragSettling_ = false;
             dragging_ = false;
             dragIndex_ = kHitNone;
             dragShadow_ = 1.0f;
+            settleTick_ = 0;
             if (owner_) owner_->Repaint();
             return false;
         }
@@ -875,12 +883,37 @@ bool Sidebar::OnLeftButtonUp(POINT clientPt) {
         pressing_ = false;
         pressedIndex_ = kHitNone;
         dragging_ = false;
-        rowShift_.clear();
+
+        // Remember where every row is drawn right now, so none of them snaps when
+        // the model changes: each one glides from its old place to its new one.
+        std::unordered_map<std::wstring, float> shownY;
+        if (owner_) {
+            const auto& before = owner_->Categories();
+            for (int i = 0; i < static_cast<int>(before.size()); ++i) {
+                const std::wstring& id = before[static_cast<size_t>(i)].id;
+                const auto it = rowShift_.find(id);
+                shownY[id] = RowTop(i) + (it != rowShift_.end() ? it->second : 0.0f);
+            }
+        }
 
         const int count = owner_ ? static_cast<int>(owner_->Categories().size()) : 0;
         const int to = std::clamp(insertIndex, 0, std::max(0, count - 1));
         if (dragIndex != to && owner_) owner_->MoveCategoryTo(dragIndex, to);
         if (!dragCategoryId_.empty() && owner_) owner_->SelectCategoryById(dragCategoryId_);
+
+        rowShift_.clear();
+        if (owner_) {
+            const auto& after = owner_->Categories();
+            for (int i = 0; i < static_cast<int>(after.size()); ++i) {
+                const std::wstring& id = after[static_cast<size_t>(i)].id;
+                const auto it = shownY.find(id);
+                if (it == shownY.end()) continue;
+                const float delta = it->second - RowTop(i);
+                if (std::fabs(delta) > 0.5f) rowShift_[id] = delta;
+            }
+            // The dragged row itself eases out from under the floating card.
+            if (!dragCategoryId_.empty()) rowShift_[dragCategoryId_] = dragY_ - RowTop(to);
+        }
 
         if (owner_ && owner_->AnimationsEnabled() && dragIndex != to) {
             // The floating card is now the only copy of that row; it glides into

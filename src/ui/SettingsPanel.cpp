@@ -62,6 +62,7 @@ enum Id {
     kHotkeyField = 10,
     kOpacitySlider = 11,
     kOpacityField = 12,
+    kCheckUpdate = 102,
     kOk = 100,
     kCancel = 101,
 };
@@ -154,6 +155,7 @@ void BuildSlots(Panel& p) {
     add(kOpacitySlider, kRowControlX, kYOpacityRow - 4.0f, 186.0f, 32.0f);
     add(kOpacityField, kRowControlX + 200.0f, kYOpacityRow - 3.0f, 52.0f, 32.0f);
 
+    add(kCheckUpdate, kPad, kYButtons, 96.0f, kButtonH);
     add(kCancel, kWidth - kPad - kButtonW - 6.0f, kYButtons, kButtonW, kButtonH);
     add(kOk, kWidth - kPad - kButtonW * 2.0f - 16.0f, kYButtons, kButtonW, kButtonH);
 }
@@ -451,6 +453,18 @@ void Paint(Panel& p) {
     button(*FindSlot(p, kCancel), L"\u53d6\u6d88", 2, false);
     button(*FindSlot(p, kOk), L"\u786e\u5b9a", 2, true);
 
+    // 检查更新 sits at the far left of the button row, quieter than the pair.
+    if (const Slot* link = FindSlot(p, kCheckUpdate)) {
+        const bool hot = p.hover == kCheckUpdate;
+        if (hot) {
+            t->FillRoundedRectangle(D2D1::RoundedRect(link->rect, 6.0f, 6.0f), accentB.Get());
+        }
+        if (p.buttonFmt) {
+            t->DrawTextW(L"\u68c0\u67e5\u66f4\u65b0", 4, p.buttonFmt.Get(), link->rect,
+                         hot ? fieldB.Get() : accentB.Get());
+        }
+    }
+
     const HRESULT hr = t->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) p.target.Reset();
 }
@@ -573,6 +587,12 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
                 CommitOpacity(p);
                 p.accepted = true;
                 p.done = true;
+            } else if (id == kCheckUpdate) {
+                // Keep what the user already changed, then hand over to the panel.
+                CommitOpacity(p);
+                p.values.openUpdate = true;
+                p.accepted = true;
+                p.done = true;
             } else if (id == kCancel) {
                 p.done = true;
             }
@@ -624,7 +644,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
                                         kStyleJelly,
                                         kAutoStart,    kHideAfterLaunch, kHotkeyEnabled,
                                         kHotkeyField,  kOpacitySlider, kOpacityField,
-                                        kOk,           kCancel};
+                                        kCheckUpdate,  kOk,           kCancel};
             int current = -1;
             for (int i = 0; i < static_cast<int>(std::size(order)); ++i) {
                 if (order[i] == p.focused) current = i;
@@ -653,6 +673,12 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
                 break;
             case kOk:
                 CommitOpacity(p);
+                p.accepted = true;
+                p.done = true;
+                return 0;
+            case kCheckUpdate:
+                CommitOpacity(p);
+                p.values.openUpdate = true;
                 p.accepted = true;
                 p.done = true;
                 return 0;

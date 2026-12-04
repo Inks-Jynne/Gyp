@@ -56,6 +56,7 @@ Theme Theme::Detect(int mode, int style) {
         theme.scrollThumb = ColorFromHex(0xFFFFFF, 0.18f);
         theme.inputBackground = ColorFromHex(0x2B2B30);
         theme.menuBackground = ColorFromHex(0x26262A);
+        theme.menuFill = ColorFromHex(0x26262A, 0.97f);  // used by floating panels
         theme.menuBorder = ColorFromHex(0xFFFFFF, 0.12f);
         theme.danger = ColorFromHex(0xFF8A8A);
     } else {
@@ -69,6 +70,7 @@ Theme Theme::Detect(int mode, int style) {
         theme.scrollThumb = ColorFromHex(0x000000, 0.22f);
         theme.inputBackground = ColorFromHex(0xFFFFFF);
         theme.menuBackground = ColorFromHex(0xFFFFFF);
+        theme.menuFill = ColorFromHex(0xFFFFFF, 0.97f);  // used by floating panels
         theme.menuBorder = ColorFromHex(0x000000, 0.10f);
         theme.danger = ColorFromHex(0xC42B1C);
     }

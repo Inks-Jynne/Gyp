@@ -162,7 +162,8 @@ void Paint(AboutState& state) {
                           textBrush.Get());
     }
     if (state.versionFormat) {
-        target->DrawTextW(L"1.0.0", 6, state.versionFormat.Get(),
+        const std::wstring version = GYP_VERSION_STRING;
+        target->DrawTextW(version.c_str(), static_cast<UINT32>(version.size()), state.versionFormat.Get(),
                           D2D1::RectF(textLeft, kPadding * scale + 20.0f * scale, width, height),
                           secondaryBrush.Get());
     }
@@ -253,6 +254,18 @@ LRESULT CALLBACK AboutProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
     }
     case WM_ERASEBKGND:
         return 1;
+    case WM_NCHITTEST: {
+        // Free dragging: everything behaves like a title bar except the button,
+        // which keeps its normal click behaviour. No resize borders.
+        POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+        ::ScreenToClient(hwnd, &pt);
+        const D2D1_RECT_F button = ButtonRect(state);
+        if (static_cast<float>(pt.x) >= button.left && static_cast<float>(pt.x) <= button.right &&
+            static_cast<float>(pt.y) >= button.top && static_cast<float>(pt.y) <= button.bottom) {
+            return HTCLIENT;
+        }
+        return HTCAPTION;
+    }
     case WM_MOUSEMOVE: {
         const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         const D2D1_RECT_F button = ButtonRect(state);

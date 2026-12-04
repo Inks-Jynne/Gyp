@@ -10,7 +10,9 @@
 #include "platform/ShellLink.h"
 #include "ui/AboutBox.h"
 #include "ui/EditPanels.h"
+#include "platform/UpdateDownload.h"
 #include "ui/SettingsPanel.h"
+#include "ui/UpdatePanel.h"
 #include "ui/CategoryPicker.h"
 #include "ui/ContextMenu.h"
 #include "ui/Dialogs.h"
@@ -402,6 +404,7 @@ void MainWindow::TickAnimation() {
     const std::vector<Item>& items = CurrentItems();
     bool active = grid_.Animate(dt, items);
     active = sidebar_.Animate(dt) || active;
+    if (platform::UpdateDownloadActive()) active = true;  // keeps the update chip ticking
     Repaint();
     if (!active && !frameRequested_) {
         // Nothing left to animate and nobody asked for another frame.
@@ -669,6 +672,62 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
     const float buttonWidth = kCaptionButtonWidth * scale_;
     auto glyphBrush = Brush(theme_.text);
     auto hoverBrush = Brush(theme_.hover);
+
+    // Update download lives here, not in the panel that started it: the chip
+    // stays visible after that panel has closed.
+    if (platform::UpdateDownloadActive() || platform::UpdateDownloadFinished() ||
+        platform::UpdateDownloadFailed()) {
+        const float chipWidth = 148.0f * scale_;
+        const float chipHeight = 22.0f * scale_;
+        const float chipRight = width - 2.0f * buttonWidth - 6.0f * scale_;
+        const float chipLeft = chipRight - chipWidth;
+        const float chipTop = (height - chipHeight) * 0.5f;
+        const D2D1_RECT_F chip = D2D1::RectF(chipLeft, chipTop, chipRight, chipTop + chipHeight);
+
+        const bool failed = platform::UpdateDownloadFailed();
+        const bool done = platform::UpdateDownloadFinished();
+        const float progress = platform::UpdateDownloadProgress();
+
+        if (auto fill = Brush(theme_.hover)) {
+            target->FillRoundedRectangle(
+                D2D1::RoundedRect(chip, chipHeight * 0.5f, chipHeight * 0.5f), fill.Get());
+        }
+        if (auto edge = Brush(theme_.menuBorder)) {
+            target->DrawRoundedRectangle(
+                D2D1::RoundedRect(chip, chipHeight * 0.5f, chipHeight * 0.5f), edge.Get(), 1.0f);
+        }
+
+        wchar_t label[64]{};
+        if (failed) {
+            ::swprintf_s(label, L"下载失败");
+        } else if (done) {
+            ::swprintf_s(label, L"已下载更新");
+        } else if (progress >= 0.0f) {
+            ::swprintf_s(label, L"下载 %d%%", static_cast<int>(progress * 100.0f));
+        } else {
+            ::swprintf_s(label, L"下载中");
+        }
+        if (fonts_.caption) {
+            auto textBrush = Brush(done ? theme_.accent : theme_.textSecondary);
+            target->DrawTextW(label, static_cast<UINT32>(::wcslen(label)), fonts_.caption.Get(),
+                              D2D1::RectF(chip.left, chip.top, chip.right, chip.bottom),
+                              textBrush.Get());
+        }
+        if (!done && !failed && progress >= 0.0f) {
+            if (auto bar = Brush(theme_.accent)) {
+                const float barLeft = chip.left + 8.0f * scale_;
+                const float barRight = chip.right - 8.0f * scale_;
+                const float barY = chip.bottom - 4.0f * scale_;
+                const float filled = (barRight - barLeft) * std::clamp(progress, 0.0f, 1.0f);
+                target->FillRoundedRectangle(
+                    D2D1::RoundedRect(
+                        D2D1::RectF(barLeft, barY, barLeft + std::max(filled, 1.0f),
+                                    barY + 2.0f * scale_),
+                        1.0f * scale_, 1.0f * scale_),
+                    bar.Get());
+            }
+        }
+    }
 
     for (int id = 1; id <= 2; ++id) {
         const float x = width - static_cast<float>(3 - id) * buttonWidth;
@@ -1613,6 +1672,15 @@ void MainWindow::ShowSettings() {
             changed = true;
     }
     if (changed) SaveImmediately();
+
+    // 检查更新 lives inside the settings panel; the panel itself is already closed.
+    if (values.openUpdate) {
+        ui::ShowUpdatePanel(window_, DWrite(), theme_, scale_,
+                            [](const std::wstring& url, const std::wstring& name) {
+                                platform::StartUpdateDownload(url, name);
+                            });
+        RequestAnimationFrame();
+    }
 }
 
 void MainWindow::ToggleAutoStart() {

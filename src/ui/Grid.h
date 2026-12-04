@@ -29,6 +29,7 @@ public:
 
     void Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std::vector<Item>& items);
     bool Animate(float dtSeconds, const std::vector<Item>& items);
+    void AdvanceSwitchFade();
 
     void OnMouseMove(POINT clientPt, const std::vector<Item>& items);
     void OnMouseLeave();
@@ -97,6 +98,11 @@ private:
     int dragIndex_ = -1;
     int insertIndex_ = 0;
     bool dragging_ = false;
+    // Category switch: the new content fades and rises into place (clock-driven).
+    float switchAlpha_ = 1.0f;
+    ULONGLONG switchTick_ = 0;
+    bool switchFading_ = false;
+
     bool settling_ = false;          // visual hand-off after the release
     ULONGLONG settleTick_ = 0;       // start of the settle animation
     std::wstring settleItemId_;      // item that is still flying into its slot

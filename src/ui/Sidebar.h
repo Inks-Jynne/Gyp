@@ -72,9 +72,11 @@ private:
     float dragGrabOffset_ = 0.0f;  // where inside the row the press happened
     float dragY_ = 0.0f;           // top of the floating row, in client coords
     float dragTargetY_ = 0.0f;     // where the pointer wants it to be
+    float dragSettleFromY_ = 0.0f; // where the landing animation starts
     float dragShadow_ = 1.0f;      // shadow strength, fades on release
     bool dragSettling_ = false;    // sliding into the gap after the release
     int dragSettleTarget_ = 0;
+    ULONGLONG settleTick_ = 0;     // start of the landing animation
     float autoScroll_ = 0.0f;      // -1 up, +1 down while dragging near an edge
     int dropHighlight_ = kHitNone;
     bool hoverInside_ = false;

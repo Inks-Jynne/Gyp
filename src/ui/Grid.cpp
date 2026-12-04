@@ -112,6 +112,12 @@ void Grid::SnapToLayout(const std::vector<Item>& items) {
 }
 
 void Grid::OnCategoryChanged() {
+    // A soft hand-over: the new list fades and drifts up into place instead of
+    // snapping in while the sidebar capsule is still travelling.
+    switchAlpha_ = 0.0f;
+    switchTick_ = ::GetTickCount64();
+    switchFading_ = true;
+
     settling_ = false;
     settleItemId_.clear();
     cellPos_.clear();
@@ -536,7 +542,22 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
     const Metrics metrics = ComputeMetrics();
     UpdateScrollBounds(items, metrics);
 
+    AdvanceSwitchFade();
+
     target->PushAxisAlignedClip(rect_, D2D1_ANTIALIAS_MODE_ALIASED);
+    Microsoft::WRL::ComPtr<ID2D1Layer> switchLayer;
+    if (switchAlpha_ < 0.999f && SUCCEEDED(target->CreateLayer(&switchLayer)) && switchLayer) {
+        // Fades the whole list (cells, empty state, scrollbar) as one surface.
+        const float rise = (1.0f - switchAlpha_) * 9.0f * metrics.cellW / 96.0f;
+        const D2D1_LAYER_PARAMETERS params = D2D1::LayerParameters(
+            D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            D2D1::Matrix3x2F::Translation(0.0f, rise), switchAlpha_, nullptr,
+            D2D1_LAYER_OPTIONS_NONE);
+        target->PushLayer(params, switchLayer.Get());
+    } else {
+        switchLayer.Reset();
+    }
+
     if (items.empty()) {
         DrawEmptyState(target, fonts);
     } else {
@@ -627,6 +648,7 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
         }
         DrawCell(target, fonts, item, cell, 1.0f, 0.0f, false, 0.0f);
     }
+    if (switchLayer) target->PopLayer();
     target->PopAxisAlignedClip();
 
     // External drop: a borderless rounded receive zone that fades in, with a hint
@@ -716,7 +738,21 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
     DrawScrollbar(target, metrics, static_cast<int>(items.size()));
 }
 
+void Grid::AdvanceSwitchFade() {
+    if (!switchFading_) return;
+    const float elapsed = static_cast<float>(::GetTickCount64() - switchTick_) / 1000.0f;
+    const float t = std::clamp(elapsed / 0.17f, 0.0f, 1.0f);
+    switchAlpha_ = 1.0f - (1.0f - t) * (1.0f - t);  // ease-out
+    if (t >= 1.0f) {
+        switchAlpha_ = 1.0f;
+        switchFading_ = false;
+    } else if (owner_) {
+        owner_->RequestAnimationFrame();
+    }
+}
+
 bool Grid::Animate(float dtSeconds, const std::vector<Item>& items) {
+    AdvanceSwitchFade();
     bool active = false;
 
     // Release: the order is already committed, so this only glides the floating
