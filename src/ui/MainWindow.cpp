@@ -803,30 +803,42 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
     for (int id = 1; id <= 2; ++id) {
         const float x = width - static_cast<float>(3 - id) * buttonWidth;
         const D2D1_RECT_F buttonRect = D2D1::RectF(x, 0.0f, x + buttonWidth, height);
-        if (titleButtonHover_ == id || titleButtonPressed_ == id) {
-            const D2D1_RECT_F fill = D2D1::RectF(x + 4.0f * scale_, 6.0f * scale_,
-                                                 x + buttonWidth - 4.0f * scale_, height - 6.0f * scale_);
-            target->FillRoundedRectangle(D2D1::RoundedRect(fill, 4.0f * scale_, 4.0f * scale_),
-                                         hoverBrush.Get());
+        const bool hot = (titleButtonHover_ == id || titleButtonPressed_ == id);
+        const D2D1_RECT_F fill = D2D1::RectF(x + 4.0f * scale_, 6.0f * scale_,
+                                             x + buttonWidth - 4.0f * scale_, height - 6.0f * scale_);
+        // Close keeps the Windows convention: red field with a white cross. The
+        // quiet theme tint is only used for the actions menu.
+        if (hot) {
+            if (id == 2) {
+                if (auto danger = Brush(D2D1::ColorF(0xE81123))) {
+                    target->FillRoundedRectangle(
+                        D2D1::RoundedRect(fill, 4.0f * scale_, 4.0f * scale_), danger.Get());
+                }
+            } else {
+                target->FillRoundedRectangle(
+                    D2D1::RoundedRect(fill, 4.0f * scale_, 4.0f * scale_), hoverBrush.Get());
+            }
+        }
+        ID2D1Brush* mark = glyphBrush.Get();
+        if (hot && id == 2) {
+            if (auto white = Brush(D2D1::ColorF(0xFFFFFF))) mark = white.Get();
         }
         const float cx = buttonRect.left + buttonWidth * 0.5f;
         const float cy = height * 0.5f;
         if (id == 1) {
-            // Actions menu: three dots, drawn as filled circles so the glyph stays
-            // crisp at every DPI and matches the flat look of the window.
             const float dot = 1.7f * scale_;
             const float gap = 6.0f * scale_;
             for (int i = -1; i <= 1; ++i) {
                 target->FillEllipse(
                     D2D1::Ellipse(D2D1::Point2F(cx + static_cast<float>(i) * gap, cy), dot, dot),
-                    glyphBrush.Get());
+                    mark);
             }
         } else {
             const float d = 4.5f * scale_;
-            target->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d),
-                             glyphBrush.Get(), 1.0f);
-            target->DrawLine(D2D1::Point2F(cx - d, cy + d), D2D1::Point2F(cx + d, cy - d),
-                             glyphBrush.Get(), 1.0f);
+            target->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), mark,
+                             1.2f * scale_);
+            target->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), mark,
+                             1.2f * scale_);
         }
     }
 }
