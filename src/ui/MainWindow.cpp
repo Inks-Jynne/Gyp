@@ -404,7 +404,17 @@ void MainWindow::TickAnimation() {
     const std::vector<Item>& items = CurrentItems();
     bool active = grid_.Animate(dt, items);
     active = sidebar_.Animate(dt) || active;
-    if (platform::UpdateDownloadActive()) active = true;  // keeps the update chip ticking
+    if (platform::UpdateDownloadActive()) {
+        active = true;  // keeps the update chip ticking
+    } else if (platform::UpdateDownloadFinished() && !updateRelaunchStarted_) {
+        // Downloaded: let the tick mark show for a beat, then hand over to the
+        // update script and restart into the new build.
+        if (updateFinishedAt_ == 0) updateFinishedAt_ = now;
+        if (now - updateFinishedAt_ > 1200) {
+            ApplyDownloadedUpdate(platform::UpdateDownloadPath());
+        }
+        active = true;
+    }
     Repaint();
     if (!active && !frameRequested_) {
         // Nothing left to animate and nobody asked for another frame.
@@ -687,15 +697,9 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
         const float chipLeft = chipRight - chipWidth;
         const float chipTop = (height - chipHeight) * 0.5f;
         const D2D1_RECT_F chip = D2D1::RectF(chipLeft, chipTop, chipRight, chipTop + chipHeight);
-        const float radius = chipHeight * 0.5f;
 
-        if (auto fill = Brush(D2D1::ColorF(theme_.text.r, theme_.text.g, theme_.text.b,
-                                          theme_.dark ? 0.10f : 0.05f))) {
-            target->FillRoundedRectangle(D2D1::RoundedRect(chip, radius, radius), fill.Get());
-        }
-        if (auto edge = Brush(theme_.menuBorder)) {
-            target->DrawRoundedRectangle(D2D1::RoundedRect(chip, radius, radius), edge.Get(), 1.0f);
-        }
+        // No ground and no border: the indicator sits straight on the title bar,
+        // so it reads as part of the surface rather than a floating control.
 
         const float cx = (chip.left + chip.right) * 0.5f;
         const float cy = (chip.top + chip.bottom) * 0.5f - 0.5f * scale_;
@@ -1632,6 +1636,114 @@ void MainWindow::ShowTitleMenu() {
     }
 }
 
+namespace {
+
+bool EnsureDirectory(const std::wstring& path) {
+    if (::CreateDirectoryW(path.c_str(), nullptr)) return true;
+    return ::GetLastError() == ERROR_ALREADY_EXISTS;
+}
+
+bool FileExists(const std::wstring& path) {
+    const DWORD attributes = ::GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+// Runs a command hidden and waits for it, used only during the update hand-off.
+bool RunHidden(const std::wstring& command) {
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    startup.dwFlags = STARTF_USESHOWWINDOW;
+    startup.wShowWindow = SW_HIDE;
+    PROCESS_INFORMATION info{};
+    std::wstring mutableCommand = command;
+    if (!::CreateProcessW(nullptr, mutableCommand.data(), nullptr, nullptr, FALSE,
+                          CREATE_NO_WINDOW, nullptr, nullptr, &startup, &info)) {
+        return false;
+    }
+    ::WaitForSingleObject(info.hProcess, 60000);
+    ::CloseHandle(info.hThread);
+    ::CloseHandle(info.hProcess);
+    return true;
+}
+
+} // namespace
+
+void MainWindow::ApplyDownloadedUpdate(const std::wstring& archive) {
+    // Hand-off: unpack next to the running exe, then let a tiny script swap the
+    // binary once this process has exited and relaunch it. The old binary is kept
+    // as Gyp.exe.bak and restored if the swap fails, so a bad download cannot
+    // leave the user without a working app.
+    wchar_t selfPath[MAX_PATH]{};
+    if (::GetModuleFileNameW(nullptr, selfPath, MAX_PATH) == 0) return;
+    const std::wstring target(selfPath);
+
+    wchar_t tempPath[MAX_PATH]{};
+    if (::GetTempPathW(MAX_PATH, tempPath) == 0) return;
+    const std::wstring work = std::wstring(tempPath) + L"gyp-update";
+    const std::wstring unpacked = work + L"\\app";
+    if (!EnsureDirectory(work) || !EnsureDirectory(unpacked)) return;
+
+    // Windows 10+ ships bsdtar, which reads zip without extra dependencies.
+    const std::wstring extract =
+        L"tar.exe -xf \"" + archive + L"\" -C \"" + unpacked + L"\"";
+    if (!RunHidden(extract)) return;
+
+    const std::wstring staged = unpacked + L"\\Gyp.exe";
+    if (!FileExists(staged)) return;
+
+    const std::wstring scriptPath = work + L"\\apply.cmd";
+    std::wstring script;
+    script += L"@echo off\r\n";
+    script += L":wait\r\n";
+    script += L"tasklist /fi \"imagename eq Gyp.exe\" | find /i \"Gyp.exe\" >nul && "
+              L"(timeout /t 1 /nobreak >nul & goto wait)\r\n";
+    script += L"copy /y \"" + target + L"\" \"" + target + L".bak\" >nul\r\n";
+    script += L"copy /y \"" + staged + L"\" \"" + target + L"\" >nul\r\n";
+    script += L"if errorlevel 1 copy /y \"" + target + L".bak\" \"" + target + L"\" >nul\r\n";
+    script += L"start \"\" \"" + target + L"\"\r\n";
+    script += L"del \"%~f0\"\r\n";
+
+    HANDLE file = ::CreateFileW(scriptPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    ::WriteFile(file, script.data(), static_cast<DWORD>(script.size() * sizeof(wchar_t)), &written,
+                nullptr);
+    ::CloseHandle(file);
+
+    // Scripts need CRLF text; WriteFile above already wrote UTF-16, so rewrite as ANSI
+    // through a second pass to keep cmd happy.
+    {
+        std::string ansi;
+        const int need = ::WideCharToMultiByte(CP_ACP, 0, script.c_str(), -1, nullptr, 0, nullptr,
+                                               nullptr);
+        if (need > 1) {
+            ansi.resize(static_cast<size_t>(need - 1));
+            ::WideCharToMultiByte(CP_ACP, 0, script.c_str(), -1, ansi.data(), need, nullptr,
+                                  nullptr);
+        }
+        HANDLE plain = ::CreateFileW(scriptPath.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                                     FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (plain != INVALID_HANDLE_VALUE) {
+            DWORD bytes = 0;
+            ::WriteFile(plain, ansi.data(), static_cast<DWORD>(ansi.size()), &bytes, nullptr);
+            ::CloseHandle(plain);
+        }
+    }
+
+    ::ShellExecuteW(nullptr, L"open", scriptPath.c_str(), nullptr, work.c_str(), SW_HIDE);
+
+    // WM_CLOSE would only hide to the tray, so leave for real: the script is
+    // already waiting for this image to disappear.
+    updateRelaunchStarted_ = true;
+    SaveImmediately();
+    exiting_ = true;
+    if (window_) {
+        ::DestroyWindow(window_);
+        window_ = nullptr;
+    }
+    ::PostQuitMessage(0);
+}
 void MainWindow::ShowAbout() {
     if (!window_) return;
     // ASCII-only source: the Chinese text is written as Unicode escapes.

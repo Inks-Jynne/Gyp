@@ -144,6 +144,7 @@ private:
     void ShowSettings();
     void ShowTitleMenu();
     void ShowAbout();
+    void ApplyDownloadedUpdate(const std::wstring& archive);
     void ToggleAutoStart();
     void ToggleHideAfterLaunch();
     void EnsureSelectionVisible();
@@ -216,6 +217,8 @@ private:
     int externalDropCategory_ = -1;
     UINT_PTR dropWatchTimer_ = 0;
     bool frameRequested_ = false;  // set by RequestAnimationFrame during a tick
+    bool updateRelaunchStarted_ = false;   // handing over to the update script
+    ULONGLONG updateFinishedAt_ = 0;       // when the download completed
     ULONGLONG lastDropTick_ = 0;
 
     std::shared_ptr<std::atomic<bool>> aliveFlag_ = std::make_shared<std::atomic<bool>>(true);
