@@ -5,6 +5,8 @@
 #include <string>
 #include <unordered_map>
 
+#include <wrl/client.h>
+
 namespace tb {
 
 class MainWindow;
@@ -87,10 +89,16 @@ private:
     float selStretch_ = 0.0f;
     // Clock-driven tween state: independent of the animation timer, so a rapid
     // switch can never leave the pill stranded between two rows.
+    // Brush cache: D2D resource creation every frame was the source of the
+    // intermittent 60-110 ms hitches in the jelly theme.
+    std::unordered_map<unsigned long long, Microsoft::WRL::ComPtr<ID2D1SolidColorBrush>> brushCache_;
+    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> jellyStops_;
+    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> jellyBody_;
     float selFrom_ = -1.0f;
     float selTo_ = -1.0f;
     ULONGLONG selStart_ = 0;
     void UpdatePill();
+    ID2D1SolidColorBrush* CachedBrush(ID2D1RenderTarget* target, const D2D1_COLOR_F& colour);
 
     std::unordered_map<std::wstring, float> rowShift_;
 };

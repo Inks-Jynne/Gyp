@@ -37,6 +37,24 @@
 using Microsoft::WRL::ComPtr;
 
 namespace tb {
+
+namespace {
+// Optional frame-time probe (GYP_PROFILE=1): appends one line per slow frame so
+// animation smoothness can be measured instead of guessed.
+void LogSlowFrame(double ms, const char* theme) {
+    wchar_t temp[MAX_PATH]{};
+    if (::GetTempPathW(MAX_PATH, temp) == 0) return;
+    const std::wstring path = std::wstring(temp) + L"gyp-frames.log";
+    HANDLE file = ::CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    char line[128]{};
+    ::sprintf_s(line, "%.1f ms  %s\r\n", ms, theme);
+    DWORD written = 0;
+    ::WriteFile(file, line, static_cast<DWORD>(::strlen(line)), &written, nullptr);
+    ::CloseHandle(file);
+}
+} // namespace
 namespace {
 
 ui::MenuEntry MakeEntry(const wchar_t* label, const wchar_t* accel, UINT_PTR id, bool enabled = true,
@@ -397,6 +415,21 @@ void MainWindow::TickAnimation() {
     // Anything that asks for a frame while this one runs keeps the timer alive.
     frameRequested_ = false;
     const ULONGLONG now = ::GetTickCount64();
+    static ULONGLONG lastFrame = 0;
+    static bool profiling = false;
+    static bool profiled = false;
+    if (!profiled) {
+        profiled = true;
+        wchar_t flag[8]{};
+        profiling = ::GetEnvironmentVariableW(L"GYP_PROFILE", flag, 8) > 0;
+    }
+    if (profiling && lastFrame != 0) {
+        const double ms = static_cast<double>(now - lastFrame);
+        if (ms > 8.0) {
+            LogSlowFrame(ms, theme_.jelly ? "jelly" : (theme_.lavender ? "lavender" : (theme_.glass ? "glass" : "classic")));
+        }
+    }
+    lastFrame = now;
     float dt = static_cast<float>(now - lastAnimationTick_) / 1000.0f;
     lastAnimationTick_ = now;
     dt = std::clamp(dt, 0.001f, 0.033f);

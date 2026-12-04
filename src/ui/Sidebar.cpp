@@ -16,6 +16,14 @@ constexpr float kTopPadding = 8.0f;
 constexpr float kRadius = 6.0f;
 constexpr float kPlusHeight = 36.0f;
 
+unsigned long long ColourKey(const D2D1_COLOR_F& c) {
+    const unsigned r = static_cast<unsigned>(std::lround(std::clamp(c.r, 0.0f, 1.0f) * 255.0f));
+    const unsigned g = static_cast<unsigned>(std::lround(std::clamp(c.g, 0.0f, 1.0f) * 255.0f));
+    const unsigned b = static_cast<unsigned>(std::lround(std::clamp(c.b, 0.0f, 1.0f) * 255.0f));
+    const unsigned a = static_cast<unsigned>(std::lround(std::clamp(c.a, 0.0f, 1.0f) * 255.0f));
+    return (static_cast<unsigned long long>(a) << 24) | (r << 16) | (g << 8) | b;
+}
+
 Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> MakeBrush(ID2D1RenderTarget* target,
                                                        const D2D1_COLOR_F& color) {
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
@@ -257,66 +265,76 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
             if (theme.jelly) {
                 // 冰果冻 capsule: a soft halo, a vertical jelly gradient, a bright
                 // inner highlight along the top, and a pink reflection at the foot.
-                if (auto glow = MakeBrush(target, theme.jellyGlow)) {
+                // Cached resources: creating the gradient and five brushes per
+                // frame was what made the jelly capsule hitch while travelling.
+                if (ID2D1SolidColorBrush* glow = CachedBrush(target, theme.jellyGlow)) {
                     const float spread = 3.0f * scale;
                     const D2D1_RECT_F halo =
                         D2D1::RectF(pill.left - spread, pill.top - spread * 0.4f,
                                     pill.right + spread, pill.bottom + spread);
                     target->FillRoundedRectangle(
-                        D2D1::RoundedRect(halo, pillRadius + spread, pillRadius + spread), glow.Get());
+                        D2D1::RoundedRect(halo, pillRadius + spread, pillRadius + spread), glow);
                 }
 
-                Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stops;
-                const D2D1_GRADIENT_STOP jellyStops[2] = {
-                    {0.0f, theme.jellyTop},
-                    {1.0f, theme.jellyBottom},
-                };
-                if (SUCCEEDED(target->CreateGradientStopCollection(jellyStops, 2, D2D1_GAMMA_2_2,
-                                                                   D2D1_EXTEND_MODE_CLAMP,
-                                                                   stops.GetAddressOf())) &&
-                    stops) {
-                    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> body;
-                    if (SUCCEEDED(target->CreateLinearGradientBrush(
-                            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, pill.top),
-                                                                D2D1::Point2F(0.0f, pill.bottom)),
-                            stops.Get(), body.GetAddressOf())) &&
-                        body) {
-                        target->FillRoundedRectangle(
-                            D2D1::RoundedRect(pill, pillRadius, pillRadius), body.Get());
+                if (!jellyStops_ || !jellyBody_) {
+                    const D2D1_GRADIENT_STOP stops[2] = {
+                        {0.0f, theme.jellyTop},
+                        {1.0f, theme.jellyBottom},
+                    };
+                    if (SUCCEEDED(target->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2,
+                                                                       D2D1_EXTEND_MODE_CLAMP,
+                                                                       jellyStops_.GetAddressOf())) &&
+                        jellyStops_ &&
+                        SUCCEEDED(target->CreateLinearGradientBrush(
+                            D2D1::LinearGradientBrushProperties(D2D1::Point2F(0.0f, 0.0f),
+                                                                D2D1::Point2F(0.0f, 1.0f)),
+                            jellyStops_.Get(), jellyBody_.GetAddressOf()))) {
+                    } else {
+                        jellyBody_.Reset();
                     }
                 }
+                if (jellyBody_) {
+                    // Vertical unit gradient scaled onto the capsule: one matrix
+                    // change per frame instead of a new brush.
+                    const D2D1_MATRIX_3X2_F scaleMatrix =
+                        D2D1::Matrix3x2F::Scale(1.0f, std::max(1.0f, pill.bottom - pill.top)) *
+                        D2D1::Matrix3x2F::Translation(0.0f, pill.top);
+                    jellyBody_->SetTransform(scaleMatrix);
+                    target->FillRoundedRectangle(D2D1::RoundedRect(pill, pillRadius, pillRadius),
+                                                 jellyBody_.Get());
+                }
 
-                if (auto rim = MakeBrush(target, theme.jellyEdge)) {
+                if (auto rim = CachedBrush(target, theme.jellyEdge)) {
                     target->DrawRoundedRectangle(D2D1::RoundedRect(pill, pillRadius, pillRadius),
-                                                 rim.Get(), 1.0f);
+                                                 rim, 1.0f);
                 }
                 // Thickness, top: a soft band of light just inside the upper edge.
-                if (auto sheen = MakeBrush(target, theme.glassSheen)) {
+                if (auto sheen = CachedBrush(target, theme.glassSheen)) {
                     const float inset = pillRadius * 0.7f;
                     const D2D1_ROUNDED_RECT upper = D2D1::RoundedRect(
                         D2D1::RectF(pill.left + inset, pill.top + 0.8f * scale, pill.right - inset,
                                     pill.top + 3.4f * scale),
                         2.0f * scale, 2.0f * scale);
-                    target->FillRoundedRectangle(upper, sheen.Get());
+                    target->FillRoundedRectangle(upper, sheen);
                 }
                 // Thickness, bottom: a slightly darker inner line so the jelly
                 // looks like it ends in a curve rather than a flat cut.
-                if (auto foot = MakeBrush(target, ColorWithAlpha(theme.accent, 0.18f))) {
+                if (auto foot = CachedBrush(target, ColorWithAlpha(theme.accent, 0.18f))) {
                     const float inset = pillRadius * 0.7f;
                     const D2D1_RECT_F lower =
                         D2D1::RectF(pill.left + inset, pill.bottom - 3.2f * scale,
                                     pill.right - inset, pill.bottom - 1.6f * scale);
                     target->FillRoundedRectangle(D2D1::RoundedRect(lower, 1.5f * scale, 1.5f * scale),
-                                                 foot.Get());
+                                                 foot);
                 }
                 // ... and a pale pink reflection where the jelly meets the ground.
-                if (auto reflect = MakeBrush(target, ColorWithAlpha(theme.glassReflection,
-                                                                    0.55f))) {
+                if (auto reflect = CachedBrush(target, ColorWithAlpha(theme.glassReflection,
+                                                                   0.55f))) {
                     const float inset = pillRadius * 1.0f;
                     const D2D1_RECT_F reflectRect =
                         D2D1::RectF(pill.left + inset, pill.bottom - 2.4f * scale,
                                     pill.right - inset, pill.bottom - 1.0f * scale);
-                    target->FillRectangle(reflectRect, reflect.Get());
+                    target->FillRectangle(reflectRect, reflect);
                 }
             } else if (theme.lavender) {
                 // A thin sheet of glass: little central fill so the ground shows
@@ -692,6 +710,20 @@ bool Sidebar::Animate(float dtSeconds) {
         }
     }
     return active;
+}
+
+ID2D1SolidColorBrush* Sidebar::CachedBrush(ID2D1RenderTarget* target,
+                                          const D2D1_COLOR_F& colour) {
+    if (!target) return nullptr;
+    const unsigned long long key = ColourKey(colour);
+    auto found = brushCache_.find(key);
+    if (found != brushCache_.end() && found->second) return found->second.Get();
+    Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> brush;
+    if (FAILED(target->CreateSolidColorBrush(colour, brush.GetAddressOf())) || !brush) {
+        return nullptr;
+    }
+    brushCache_[key] = brush;
+    return brush.Get();
 }
 
 void Sidebar::UpdatePill() {
