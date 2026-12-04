@@ -740,6 +740,7 @@ void Sidebar::UpdatePill() {
     if (selY_ < 0.0f) {
         selY_ = selFrom_ = selTo_ = target;
         selStart_ = now;
+        lastPillTick_ = now;
         selTravel_ = 0.0f;
         selStretch_ = 0.0f;
         return;
@@ -749,33 +750,44 @@ void Sidebar::UpdatePill() {
     if (std::fabs(shift) > 0.1f) {
         selY_ = selFrom_ = selTo_ = target;
         selStart_ = now;
+        lastPillTick_ = now;
         selTravel_ = 0.0f;
         selStretch_ = 0.0f;
         return;
     }
 
-    if (std::fabs(target - selTo_) > 0.4f) {
-        // Start (or retarget) a tween from wherever the pill is right now, so a
-        // burst of clicks always continues from the visible position.
-        selFrom_ = selY_;
-        selTo_ = target;
-        selStart_ = now;
-        selDirection_ = (target >= selY_) ? 1.0f : -1.0f;
-    } else if (std::fabs(target - selTo_) > 0.0f) {
-        selTo_ = target;
-        selFrom_ = selY_;
-        selStart_ = now;
+    // Only advance once per frame: UpdatePill() is called from both the animation
+    // tick and Paint. Repeated calls in the same millisecond would double the step.
+    if (now == lastPillTick_) {
+        if (std::fabs(target - selY_) > 0.35f && owner_) owner_->RequestAnimationFrame();
+        return;
     }
 
-    const float duration = owner_->GetTheme().jelly ? 0.26f : 0.16f;
-    const float t = std::clamp(static_cast<float>(now - selStart_) / 1000.0f / duration, 0.0f,
-                               1.0f);
-    const float k = 1.0f - (1.0f - t) * (1.0f - t);  // ease-out
-    selY_ = selFrom_ + (selTo_ - selFrom_) * k;
-    if (t >= 1.0f) selY_ = selTo_;
-    selTravel_ = std::clamp(std::fabs(selTo_ - selY_) / RowHeight(), 0.0f, 1.0f);
-    selStretch_ = std::min(10.0f * Scale(), std::fabs(selTo_ - selY_) * 0.55f);
-    if (t < 1.0f) owner_->RequestAnimationFrame();
+    // Critically damped follow instead of a restart-every-click tween. A burst of
+    // clicks now only changes the direction; the velocity never jumps, which is
+    // what made rapid switching look jittery.
+    const float dt = std::clamp(static_cast<float>(now - lastPillTick_) / 1000.0f, 0.0f, 0.05f);
+    lastPillTick_ = now;
+    selStart_ = now;
+    selTo_ = target;
+    selDirection_ = (target >= selY_) ? 1.0f : -1.0f;
+
+    const bool jelly = owner_->GetTheme().jelly;
+    const float tau = jelly ? 0.085f : 0.055f;   // jelly settles a little softer
+    const float k = 1.0f - std::exp(-dt / tau);
+    selY_ += (target - selY_) * k;
+    if (std::fabs(target - selY_) < 0.4f) {
+        selY_ = target;
+        selFrom_ = target;
+    } else {
+        owner_->RequestAnimationFrame();
+    }
+
+    // Deformation follows the remaining distance, and drops to zero on arrival so
+    // the capsule never wobbles after the list has already settled.
+    const float remaining = std::fabs(target - selY_);
+    selTravel_ = std::clamp(remaining / RowHeight(), 0.0f, 1.0f);
+    selStretch_ = remaining < 0.6f ? 0.0f : std::min(8.0f * Scale(), remaining * 0.45f);
 }
 
 void Sidebar::OnMouseMove(POINT clientPt) {

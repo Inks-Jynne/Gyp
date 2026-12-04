@@ -97,6 +97,7 @@ private:
     float selFrom_ = -1.0f;
     float selTo_ = -1.0f;
     ULONGLONG selStart_ = 0;
+    ULONGLONG lastPillTick_ = 0;   // guards against two advances per frame
     void UpdatePill();
     ID2D1SolidColorBrush* CachedBrush(ID2D1RenderTarget* target, const D2D1_COLOR_F& colour);
 
