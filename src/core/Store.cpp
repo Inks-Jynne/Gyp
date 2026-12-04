@@ -116,6 +116,7 @@ ParseResult ParseInto(const std::string& text, Model& model, std::wstring& error
         const Json& s = doc["settings"];
         settings.hotkey = ReadWString(s, "hotkey", settings.hotkey);
         settings.hideAfterLaunch = ReadBool(s, "hideAfterLaunch", settings.hideAfterLaunch);
+    settings.autoInstallUpdate = ReadBool(s, "autoInstallUpdate", settings.autoInstallUpdate);
         settings.themeMode = ReadInt(s, "themeMode", settings.themeMode);
         settings.hotkeyEnabled = ReadBool(s, "hotkeyEnabled", settings.hotkeyEnabled);
         settings.layoutVersion = ReadInt(s, "layoutVersion", settings.layoutVersion);
@@ -277,6 +278,7 @@ std::string Store::Serialize(const Model& model) {
     settings["hotkeyMods"] = s.hotkeyMods;
     settings["hotkeyVk"] = s.hotkeyVk;
     settings["hideAfterLaunch"] = s.hideAfterLaunch;
+    settings["autoInstallUpdate"] = s.autoInstallUpdate;
     settings["themeMode"] = s.themeMode;
     settings["hotkeyEnabled"] = s.hotkeyEnabled;
     settings["layoutVersion"] = s.layoutVersion;

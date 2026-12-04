@@ -29,6 +29,7 @@ struct SettingsValues {
     bool hotkeyEnabled = true;
     int style = 0;    // 0 = 经典, 1 = 弥散玻璃
     int opacity = 100;  // window opacity in percent
+    bool autoInstallUpdate = true;  // install + restart once the download completes
     bool openUpdate = false;  // the user asked for the update panel
 };
 

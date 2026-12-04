@@ -40,6 +40,7 @@ struct Settings {
     int hotkeyVk = 0;                // virtual key actually registered
     bool hotkeyEnabled = true;
     bool hideAfterLaunch = true;
+    bool autoInstallUpdate = true;  // install the download and restart when done
     int themeMode = 0;  // 0 = follow system, 1 = light, 2 = dark
     int winX = 0;  // 0,0 means "not stored yet" -> centre on the primary monitor
     int winY = 0;

@@ -27,7 +27,7 @@ constexpr float kWidth = 478.0f;
 constexpr float kPad = 22.0f;
 constexpr float kButtonW = 74.0f;
 constexpr float kButtonH = 30.0f;
-constexpr float kPanelHeight = 420.0f;
+constexpr float kPanelHeight = 452.0f;
 
 // Explicit vertical rhythm: a section label, then its rows.
 // Group 1 「外观」: mode, style and transparency share one column.
@@ -42,10 +42,11 @@ constexpr float kRowControlX = 104.0f;
 constexpr float kYStartup = 200.0f;
 constexpr float kYStartupRow1 = 222.0f;
 constexpr float kYStartupRow2 = 250.0f;
+constexpr float kYStartupRow3 = 278.0f;
 // Group 3 「全局热键」
-constexpr float kYHotkey = 292.0f;
-constexpr float kYHotkeyRow = 314.0f;
-constexpr float kYButtons = 362.0f;
+constexpr float kYHotkey = 320.0f;
+constexpr float kYHotkeyRow = 342.0f;
+constexpr float kYButtons = 394.0f;
 
 enum Id {
     kNone = 0,
@@ -62,6 +63,7 @@ enum Id {
     kHotkeyField = 10,
     kOpacitySlider = 11,
     kOpacityField = 12,
+    kAutoInstallUpdate = 13,
     kCheckUpdate = 102,
     kOk = 100,
     kCancel = 101,
@@ -148,6 +150,7 @@ void BuildSlots(Panel& p) {
 
     add(kAutoStart, kPad, kYStartupRow1, 180.0f, rowH);
     add(kHideAfterLaunch, kPad, kYStartupRow2, 264.0f, rowH);
+    add(kAutoInstallUpdate, kPad, kYStartupRow3, 264.0f, rowH);
 
     add(kHotkeyEnabled, kPad, kYHotkeyRow, 70.0f, rowH);
     add(kHotkeyField, kPad + 76.0f, kYHotkeyRow - 3.0f, 150.0f, 32.0f);
@@ -324,6 +327,9 @@ void Paint(Panel& p) {
     checkbox(slotOf(kAutoStart), L"\u5f00\u673a\u81ea\u542f", 4, v.autoStart);
     checkbox(slotOf(kHideAfterLaunch), L"\u6253\u5f00\u5feb\u6377\u65b9\u5f0f\u540e\u9690\u85cf\u4e3b\u7a97\u53e3", 11,
              v.hideAfterLaunch);
+
+    checkbox(slotOf(kAutoInstallUpdate), L"\u4e0b\u8f7d\u5b8c\u6210\u540e\u81ea\u52a8\u5b89\u88c5\u5e76\u91cd\u542f", 12,
+             v.autoInstallUpdate);
 
     groupLabel(kYHotkey, L"\u5168\u5c40\u70ed\u952e", 4);
     checkbox(slotOf(kHotkeyEnabled), L"\u542f\u7528", 2, v.hotkeyEnabled);
@@ -549,6 +555,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
         case kStyleJelly: p.values.style = 3; break;
         case kAutoStart: p.values.autoStart = !p.values.autoStart; break;
         case kHideAfterLaunch: p.values.hideAfterLaunch = !p.values.hideAfterLaunch; break;
+        case kAutoInstallUpdate: p.values.autoInstallUpdate = !p.values.autoInstallUpdate; break;
         case kHotkeyEnabled: p.values.hotkeyEnabled = !p.values.hotkeyEnabled; break;
         case kHotkeyField:
             p.focused = kHotkeyField;
@@ -642,7 +649,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
             static const int order[] = {kThemeSystem,  kThemeLight,   kThemeDark,
                                         kStyleClassic, kStyleGlass,   kStyleLavender,
                                         kStyleJelly,
-                                        kAutoStart,    kHideAfterLaunch, kHotkeyEnabled,
+                                        kAutoStart,    kHideAfterLaunch, kAutoInstallUpdate, kHotkeyEnabled,
                                         kHotkeyField,  kOpacitySlider, kOpacityField,
                                         kCheckUpdate,  kOk,           kCancel};
             int current = -1;
@@ -667,6 +674,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
             case kStyleJelly: p.values.style = 3; break;
             case kAutoStart: p.values.autoStart = !p.values.autoStart; break;
             case kHideAfterLaunch: p.values.hideAfterLaunch = !p.values.hideAfterLaunch; break;
+            case kAutoInstallUpdate: p.values.autoInstallUpdate = !p.values.autoInstallUpdate; break;
             case kHotkeyEnabled: p.values.hotkeyEnabled = !p.values.hotkeyEnabled; break;
             case kHotkeyField:
                 p.capturing = true;

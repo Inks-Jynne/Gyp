@@ -1761,6 +1761,7 @@ void MainWindow::ShowSettings() {
     ui::SettingsValues values;
     values.themeMode = model_.GetSettings().themeMode;
     values.hideAfterLaunch = model_.GetSettings().hideAfterLaunch;
+    values.autoInstallUpdate = model_.GetSettings().autoInstallUpdate;
     values.autoStart = IsAutoStartEnabled();
     values.hotkey = model_.GetSettings().hotkey;
     values.hotkeyEnabled = model_.GetSettings().hotkeyEnabled;
@@ -1788,6 +1789,10 @@ void MainWindow::ShowSettings() {
     }
     if (model_.GetSettings().hideAfterLaunch != values.hideAfterLaunch) {
         model_.GetSettings().hideAfterLaunch = values.hideAfterLaunch;
+        changed = true;
+    }
+    if (model_.GetSettings().autoInstallUpdate != values.autoInstallUpdate) {
+        model_.GetSettings().autoInstallUpdate = values.autoInstallUpdate;
         changed = true;
     }
     if (model_.GetSettings().hotkey != values.hotkey ||
