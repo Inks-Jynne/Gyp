@@ -48,7 +48,7 @@ constexpr int kHitAction = 1;
 constexpr int kHitClose = 2;
 constexpr int kHitLink = 4;
 constexpr float kTitleBar = 44.0f;
-constexpr float kHeight = 300.0f;
+constexpr float kHeight = 272.0f;
 
 struct Result {
     bool ok = false;
@@ -370,11 +370,13 @@ D2D1_RECT_F CloseRect(const State& state) {
 D2D1_RECT_F ActionRect(const State& state) {
     RECT client{};
     ::GetClientRect(state.hwnd, &client);
-    const float width = 128.0f * state.scale;
+    const float width = 104.0f * state.scale;
     const float centre = static_cast<float>(client.right) * 0.5f;
-    const float top = static_cast<float>(client.bottom) - 62.0f * state.scale;
+    // Without the details link the button closes up so the panel never looks empty.
+    const float top = static_cast<float>(client.bottom) -
+                      (state.phase == Phase::Found ? 46.0f : 66.0f) * state.scale;
     return D2D1::RectF(centre - width * 0.5f, top, centre + width * 0.5f,
-                       top + 36.0f * state.scale);
+                       top + 30.0f * state.scale);
 }
 
 
@@ -528,7 +530,7 @@ void Paint(State& state) {
 
     // --- centred content ---------------------------------------------------
     const float centreX = width * 0.5f;
-    DrawMark(target, centreX, 88.0f * scale, 72.0f * scale);
+    DrawMark(target, centreX, 80.0f * scale, 64.0f * scale);
 
     if (state.versionFormat) {
         const std::wstring label = L"\u7248\u672c " + state.currentVersion;
@@ -539,7 +541,7 @@ void Paint(State& state) {
                                                      state.versionFormat.Get(), width,
                                                      26.0f * scale, layout.GetAddressOf()))) {
             layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            target->DrawTextLayout(D2D1::Point2F(0.0f, 138.0f * scale), layout.Get(),
+            target->DrawTextLayout(D2D1::Point2F(0.0f, 124.0f * scale), layout.Get(),
                                    textBrush.Get());
         }
     }
@@ -556,7 +558,7 @@ void Paint(State& state) {
             layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             ID2D1Brush* statusBrush =
                 (state.phase == Phase::Found) ? accentBrush.Get() : secondaryBrush.Get();
-            target->DrawTextLayout(D2D1::Point2F((width - textWidth) * 0.5f, 170.0f * scale),
+            target->DrawTextLayout(D2D1::Point2F((width - textWidth) * 0.5f, 156.0f * scale),
                                    layout.Get(), statusBrush);
         }
     }
@@ -571,8 +573,8 @@ void Paint(State& state) {
                                                      24.0f * scale, layout.GetAddressOf()))) {
             layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             const D2D1_RECT_F linkRect =
-                D2D1::RectF((width - linkWidth) * 0.5f, 194.0f * scale,
-                            (width + linkWidth) * 0.5f, 216.0f * scale);
+                D2D1::RectF((width - linkWidth) * 0.5f, 180.0f * scale,
+                            (width + linkWidth) * 0.5f, 200.0f * scale);
             target->DrawTextLayout(D2D1::Point2F(linkRect.left, linkRect.top + 2.0f * scale),
                                    layout.Get(), accentBrush.Get());
         }
@@ -676,8 +678,8 @@ int HitTest(const State& state, POINT pt) {
         const float clientWidth = static_cast<float>(frame.right);
         const float linkWidth = clientWidth - 48.0f * state.scale;
         const D2D1_RECT_F linkRect =
-            D2D1::RectF((clientWidth - linkWidth) * 0.5f, 194.0f * state.scale,
-                        (clientWidth + linkWidth) * 0.5f, 216.0f * state.scale);
+            D2D1::RectF((clientWidth - linkWidth) * 0.5f, 180.0f * state.scale,
+                        (clientWidth + linkWidth) * 0.5f, 200.0f * state.scale);
         if (static_cast<float>(pt.x) >= linkRect.left && static_cast<float>(pt.x) <= linkRect.right &&
             static_cast<float>(pt.y) >= linkRect.top && static_cast<float>(pt.y) <= linkRect.bottom) {
             return kHitLink;
