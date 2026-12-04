@@ -215,6 +215,79 @@ std::string HttpGet(const std::wstring& host, const std::wstring& path, std::wst
     return body;
 }
 
+// Like HttpGet, but keeps redirects disabled and returns the Location header:
+// one request to github.com tells us the newest tag without touching the API.
+std::string HttpGetRedirect(const std::wstring& host, const std::wstring& path,
+                            std::wstring& error) {
+    std::string location;
+    HINTERNET session = ::WinHttpOpen(L"Gyp/1.0", WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
+                                      WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!session) {
+        error = L"无法初始化网络组件";
+        return location;
+    }
+    ::WinHttpSetTimeouts(session, 4000, 4000, 6000, 12000);
+    HINTERNET connection = ::WinHttpConnect(session, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
+    HINTERNET request = connection
+                            ? ::WinHttpOpenRequest(connection, L"GET", path.c_str(), nullptr,
+                                                   WINHTTP_NO_REFERER,
+                                                   WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                                   WINHTTP_FLAG_SECURE)
+                            : nullptr;
+    if (!request) {
+        error = L"无法连接更新服务器";
+        if (connection) ::WinHttpCloseHandle(connection);
+        ::WinHttpCloseHandle(session);
+        return location;
+    }
+
+    DWORD policy = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
+    ::WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &policy, sizeof(policy));
+    const wchar_t* headers = L"User-Agent: Gyp\r\n";
+    const BOOL sent = ::WinHttpSendRequest(request, headers, static_cast<DWORD>(-1L),
+                                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
+    if (!sent || !::WinHttpReceiveResponse(request, nullptr)) {
+        const DWORD code = ::GetLastError();
+        error = (code == ERROR_WINHTTP_TIMEOUT) ? L"连接超时，请检查网络" : L"网络请求失败";
+        ::WinHttpCloseHandle(request);
+        ::WinHttpCloseHandle(connection);
+        ::WinHttpCloseHandle(session);
+        return location;
+    }
+
+    DWORD status = 0;
+    DWORD size = sizeof(status);
+    ::WinHttpQueryHeaders(request, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                          WINHTTP_HEADER_NAME_BY_INDEX, &status, &size, WINHTTP_NO_HEADER_INDEX);
+    if (status < 300 || status >= 400) {
+        error = (status == 404) ? L"没有找到发布记录" : (L"服务器返回 " + std::to_wstring(status));
+        ::WinHttpCloseHandle(request);
+        ::WinHttpCloseHandle(connection);
+        ::WinHttpCloseHandle(session);
+        return location;
+    }
+
+    wchar_t buffer[1024]{};
+    DWORD bufferSize = sizeof(buffer);
+    if (::WinHttpQueryHeaders(request, WINHTTP_QUERY_LOCATION, WINHTTP_HEADER_NAME_BY_INDEX,
+                              buffer, &bufferSize, WINHTTP_NO_HEADER_INDEX)) {
+        std::string utf8;
+        const int need = ::WideCharToMultiByte(CP_UTF8, 0, buffer, -1, nullptr, 0, nullptr, nullptr);
+        if (need > 0) {
+            utf8.resize(static_cast<size_t>(need - 1));
+            ::WideCharToMultiByte(CP_UTF8, 0, buffer, -1, utf8.data(), need, nullptr, nullptr);
+        }
+        location = utf8;
+    } else {
+        error = L"无法获取最新版本信息";
+    }
+
+    ::WinHttpCloseHandle(request);
+    ::WinHttpCloseHandle(connection);
+    ::WinHttpCloseHandle(session);
+    return location;
+}
+
 // Release notes, flattened for a compact panel.
 std::wstring ShortNotes(const std::wstring& text, size_t limit) {
     std::wstring cleaned;
@@ -230,33 +303,31 @@ std::wstring ShortNotes(const std::wstring& text, size_t limit) {
 }
 
 void FetchLatest(Result* result) {
+    // github.com/releases/latest answers 302 to /releases/tag/<tag>. Reading that
+    // Location header avoids the REST API, which is limited to 60 anonymous
+    // requests per hour and was the reason repeated checks started failing.
     std::wstring error;
-    const std::string body =
-        HttpGet(L"api.github.com", L"/repos/Inks-Jynne/Gyp/releases/latest", error);
-    if (body.empty()) {
+    const std::string location =
+        HttpGetRedirect(L"github.com", L"/Inks-Jynne/Gyp/releases/latest", error);
+    if (location.empty() || !error.empty()) {
         result->error = error.empty() ? L"没有收到数据" : error;
         return;
     }
-    try {
-        const nlohmann::json json = nlohmann::json::parse(body);
-        result->tag = Widen(json.value("tag_name", std::string()));
-        result->url = Widen(json.value("html_url", std::string()));
-        result->notes = ShortNotes(Widen(json.value("body", std::string())), 200);
-        if (json.contains("assets") && json["assets"].is_array()) {
-            for (const auto& asset : json["assets"]) {
-                const std::wstring name = Widen(asset.value("name", std::string()));
-                if (name.size() > 4 && name.substr(name.size() - 4) == L".zip") {
-                    result->assetName = name;
-                    result->assetUrl = Widen(asset.value("browser_download_url", std::string()));
-                    break;
-                }
-            }
-        }
-        result->ok = !result->tag.empty();
-        if (!result->ok) result->error = L"发布信息不完整";
-    } catch (...) {
-        result->error = L"无法解析服务器返回";
+    std::wstring tag = Widen(location);
+    const size_t slash = tag.find_last_of(L'/');
+    if (slash != std::wstring::npos) tag = tag.substr(slash + 1);
+    if (tag.empty()) {
+        result->error = L"无法解析最新版本号";
+        return;
     }
+    result->tag = tag;
+    result->url = L"https://github.com/Inks-Jynne/Gyp/releases/tag/" + tag;
+    std::wstring plain = tag;
+    if (!plain.empty() && (plain[0] == L'v' || plain[0] == L'V')) plain = plain.substr(1);
+    result->assetName = L"Gyp-" + plain + L"-win64.zip";
+    result->assetUrl =
+        L"https://github.com/Inks-Jynne/Gyp/releases/download/" + tag + L"/" + result->assetName;
+    result->ok = true;
 }
 
 } // namespace

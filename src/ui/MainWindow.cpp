@@ -673,29 +673,13 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
     auto glyphBrush = Brush(theme_.text);
     auto hoverBrush = Brush(theme_.hover);
 
-    // Update download lives here, not in the panel that started it: the chip
-    // stays visible after that panel has closed.
+    // Download chip: a compact pill that hugs its label, uses the window caption
+    // font, and carries a hairline progress track inside.
     if (platform::UpdateDownloadActive() || platform::UpdateDownloadFinished() ||
         platform::UpdateDownloadFailed()) {
-        const float chipWidth = 148.0f * scale_;
-        const float chipHeight = 22.0f * scale_;
-        const float chipRight = width - 2.0f * buttonWidth - 6.0f * scale_;
-        const float chipLeft = chipRight - chipWidth;
-        const float chipTop = (height - chipHeight) * 0.5f;
-        const D2D1_RECT_F chip = D2D1::RectF(chipLeft, chipTop, chipRight, chipTop + chipHeight);
-
         const bool failed = platform::UpdateDownloadFailed();
         const bool done = platform::UpdateDownloadFinished();
         const float progress = platform::UpdateDownloadProgress();
-
-        if (auto fill = Brush(theme_.hover)) {
-            target->FillRoundedRectangle(
-                D2D1::RoundedRect(chip, chipHeight * 0.5f, chipHeight * 0.5f), fill.Get());
-        }
-        if (auto edge = Brush(theme_.menuBorder)) {
-            target->DrawRoundedRectangle(
-                D2D1::RoundedRect(chip, chipHeight * 0.5f, chipHeight * 0.5f), edge.Get(), 1.0f);
-        }
 
         wchar_t label[64]{};
         if (failed) {
@@ -703,9 +687,8 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
         } else if (done) {
             ::swprintf_s(label, L"已下载更新");
         } else if (progress >= 0.0f) {
-            ::swprintf_s(label, L"下载 %d%%", static_cast<int>(progress * 100.0f));
+            ::swprintf_s(label, L"下载 %d%%", static_cast<int>(progress * 100.0f + 0.5f));
         } else {
-            // No Content-Length from the CDN: show how much has arrived instead.
             const long long bytes = platform::UpdateDownloadReceived();
             if (bytes > 1024 * 1024) {
                 ::swprintf_s(label, L"下载 %lld MB", bytes / (1024 * 1024));
@@ -715,28 +698,103 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
                 ::swprintf_s(label, L"下载中");
             }
         }
-        if (fonts_.caption) {
-            auto textBrush = Brush(done ? theme_.accent : theme_.textSecondary);
-            target->DrawTextW(label, static_cast<UINT32>(::wcslen(label)), fonts_.caption.Get(),
-                              D2D1::RectF(chip.left, chip.top, chip.right, chip.bottom),
-                              textBrush.Get());
+
+        ComPtr<IDWriteTextLayout> textLayout;
+        float textWidth = 52.0f * scale_;
+        if (fonts_.caption && DWrite()) {
+            if (SUCCEEDED(DWrite()->CreateTextLayout(label, static_cast<UINT32>(::wcslen(label)),
+                                                    fonts_.caption.Get(), 400.0f * scale_,
+                                                    height, textLayout.GetAddressOf())) &&
+                textLayout) {
+                DWRITE_TEXT_METRICS metrics{};
+                if (SUCCEEDED(textLayout->GetMetrics(&metrics))) textWidth = metrics.width;
+            }
         }
-        if (!done && !failed && progress >= 0.0f) {
-            if (auto bar = Brush(theme_.accent)) {
-                const float barLeft = chip.left + 8.0f * scale_;
-                const float barRight = chip.right - 8.0f * scale_;
-                const float barY = chip.bottom - 4.0f * scale_;
-                const float filled = (barRight - barLeft) * std::clamp(progress, 0.0f, 1.0f);
+
+        const float padX = 11.0f * scale_;
+        const float iconSize = 11.0f * scale_;
+        const float iconGap = 6.0f * scale_;
+        const float chipHeight = 22.0f * scale_;
+        const float chipWidth = textWidth + padX * 2.0f + iconSize + iconGap;
+        const float chipRight = width - 2.0f * buttonWidth - 8.0f * scale_;
+        const float chipLeft = chipRight - chipWidth;
+        const float chipTop = (height - chipHeight) * 0.5f;
+        const D2D1_RECT_F chip = D2D1::RectF(chipLeft, chipTop, chipRight, chipTop + chipHeight);
+        const float radius = chipHeight * 0.5f;
+
+        if (auto fill = Brush(D2D1::ColorF(theme_.text.r, theme_.text.g, theme_.text.b,
+                                          theme_.dark ? 0.10f : 0.05f))) {
+            target->FillRoundedRectangle(D2D1::RoundedRect(chip, radius, radius), fill.Get());
+        }
+        if (auto edge = Brush(theme_.menuBorder)) {
+            target->DrawRoundedRectangle(D2D1::RoundedRect(chip, radius, radius), edge.Get(), 1.0f);
+        }
+
+        const float iconX = chipLeft + padX;
+        const float iconY = chipTop + (chipHeight - iconSize) * 0.5f;
+        const D2D1_COLOR_F iconColour =
+            done ? theme_.accent
+                 : D2D1::ColorF(theme_.text.r, theme_.text.g, theme_.text.b, 0.70f);
+        if (auto glyph = Brush(iconColour)) {
+            const float cx = iconX + iconSize * 0.5f;
+            if (done) {
+                target->DrawLine(D2D1::Point2F(cx - 4.0f * scale_, iconY + 6.0f * scale_),
+                                 D2D1::Point2F(cx - 1.0f * scale_, iconY + 9.0f * scale_),
+                                 glyph.Get(), 1.6f * scale_);
+                target->DrawLine(D2D1::Point2F(cx - 1.0f * scale_, iconY + 9.0f * scale_),
+                                 D2D1::Point2F(cx + 4.5f * scale_, iconY + 2.0f * scale_),
+                                 glyph.Get(), 1.6f * scale_);
+            } else {
+                target->DrawLine(D2D1::Point2F(cx, iconY + 1.0f * scale_),
+                                 D2D1::Point2F(cx, iconY + 7.5f * scale_), glyph.Get(),
+                                 1.5f * scale_);
+                target->DrawLine(D2D1::Point2F(cx - 3.0f * scale_, iconY + 4.5f * scale_),
+                                 D2D1::Point2F(cx, iconY + 7.5f * scale_), glyph.Get(),
+                                 1.5f * scale_);
+                target->DrawLine(D2D1::Point2F(cx + 3.0f * scale_, iconY + 4.5f * scale_),
+                                 D2D1::Point2F(cx, iconY + 7.5f * scale_), glyph.Get(),
+                                 1.5f * scale_);
+                target->DrawLine(D2D1::Point2F(cx - 4.0f * scale_, iconY + 10.0f * scale_),
+                                 D2D1::Point2F(cx + 4.0f * scale_, iconY + 10.0f * scale_),
+                                 glyph.Get(), 1.5f * scale_);
+            }
+        }
+
+        if (textLayout) {
+            // The layout was measured at full width; tighten it so leading alignment
+            // starts exactly where the glyph ends.
+            textLayout->SetMaxWidth(textWidth + 4.0f * scale_);
+            textLayout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+            textLayout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            if (auto textBrush = Brush(done ? theme_.accent : theme_.text)) {
+                target->DrawTextLayout(D2D1::Point2F(iconX + iconSize + iconGap - 2.0f * scale_,
+                                                     chipTop),
+                                       textLayout.Get(), textBrush.Get());
+            }
+        }
+
+        if (!done) {
+            const float trackLeft = chipLeft + padX;
+            const float trackRight = chipRight - padX;
+            const float trackY = chip.bottom - 4.0f * scale_;
+            if (auto track = Brush(D2D1::ColorF(theme_.text.r, theme_.text.g, theme_.text.b, 0.10f))) {
                 target->FillRoundedRectangle(
-                    D2D1::RoundedRect(
-                        D2D1::RectF(barLeft, barY, barLeft + std::max(filled, 1.0f),
-                                    barY + 2.0f * scale_),
-                        1.0f * scale_, 1.0f * scale_),
+                    D2D1::RoundedRect(D2D1::RectF(trackLeft, trackY, trackRight,
+                                                  trackY + 1.6f * scale_),
+                                      0.8f * scale_, 0.8f * scale_),
+                    track.Get());
+            }
+            if (auto bar = Brush(failed ? theme_.textSecondary : theme_.accent)) {
+                const float ratio = progress >= 0.0f ? std::clamp(progress, 0.06f, 1.0f) : 0.35f;
+                target->FillRoundedRectangle(
+                    D2D1::RoundedRect(D2D1::RectF(trackLeft, trackY,
+                                                  trackLeft + (trackRight - trackLeft) * ratio,
+                                                  trackY + 1.6f * scale_),
+                                      0.8f * scale_, 0.8f * scale_),
                     bar.Get());
             }
         }
     }
-
     for (int id = 1; id <= 2; ++id) {
         const float x = width - static_cast<float>(3 - id) * buttonWidth;
         const D2D1_RECT_F buttonRect = D2D1::RectF(x, 0.0f, x + buttonWidth, height);
