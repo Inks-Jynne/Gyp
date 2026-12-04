@@ -492,12 +492,20 @@ void Paint(State& state) {
     if (state.phase == Phase::Found && !state.notes.empty() && state.smallFormat && state.dwrite) {
         ComPtr<IDWriteTextLayout> layout;
         const float notesWidth = width - 56.0f * scale;
+        const float notesTop = 196.0f * scale;
+        const D2D1_RECT_F actionRect = ActionRect(state);
+        const float notesHeight = std::max(24.0f * scale, actionRect.top - 10.0f * scale - notesTop);
         if (SUCCEEDED(state.dwrite->CreateTextLayout(
                 state.notes.c_str(), static_cast<UINT32>(state.notes.size()),
-                state.smallFormat.Get(), notesWidth, 76.0f * scale, layout.GetAddressOf()))) {
+                state.smallFormat.Get(), notesWidth, notesHeight, layout.GetAddressOf()))) {
             layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            target->DrawTextLayout(D2D1::Point2F((width - notesWidth) * 0.5f, 204.0f * scale),
+            // Clip so long release notes can never run under the button.
+            target->PushAxisAlignedClip(
+                D2D1::RectF(0.0f, notesTop, width, notesTop + notesHeight),
+                D2D1_ANTIALIAS_MODE_ALIASED);
+            target->DrawTextLayout(D2D1::Point2F((width - notesWidth) * 0.5f, notesTop),
                                    layout.Get(), secondaryBrush.Get());
+            target->PopAxisAlignedClip();
         }
     }
 
@@ -727,15 +735,6 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         g_state.statusAlpha = 0.35f;
         g_state.statusTick = ::GetTickCount64();
 
-        // Grow only when there are release notes worth showing.
-        const float height =
-            (g_state.phase == Phase::Found && !g_state.notes.empty() ? kHeight + 96.0f : kHeight) *
-            g_state.scale;
-        RECT frame{};
-        ::GetWindowRect(hwnd, &frame);
-        ::SetWindowPos(hwnd, nullptr, frame.left, frame.top,
-                       static_cast<int>(kWidth * g_state.scale), static_cast<int>(height),
-                       SWP_NOZORDER | SWP_NOACTIVATE);
         ::InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
