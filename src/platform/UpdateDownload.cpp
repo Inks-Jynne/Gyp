@@ -41,7 +41,30 @@ std::wstring DownloadsDir() {
     return L".";
 }
 
+void LogLine(const std::wstring& text) {
+    wchar_t temp[MAX_PATH]{};
+    if (::GetTempPathW(MAX_PATH, temp) == 0) return;
+    const std::wstring path = std::wstring(temp) + L"gyp-update.log";
+    HANDLE file = ::CreateFileW(path.c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    SYSTEMTIME now{};
+    ::GetLocalTime(&now);
+    wchar_t stamp[64]{};
+    ::swprintf_s(stamp, L"[%02d:%02d:%02d] ", now.wHour, now.wMinute, now.wSecond);
+    std::wstring line = std::wstring(stamp) + text + L"\r\n";
+    const int bytes = ::WideCharToMultiByte(CP_UTF8, 0, line.c_str(), -1, nullptr, 0, nullptr, nullptr);
+    if (bytes > 1) {
+        std::string utf8(static_cast<size_t>(bytes - 1), 0);
+        ::WideCharToMultiByte(CP_UTF8, 0, line.c_str(), -1, utf8.data(), bytes, nullptr, nullptr);
+        DWORD written = 0;
+        ::WriteFile(file, utf8.data(), static_cast<DWORD>(utf8.size()), &written, nullptr);
+    }
+    ::CloseHandle(file);
+}
+
 void Finish(bool ok, const std::wstring& message) {
+    LogLine(ok ? L"finished" : (L"failed: " + message));
     {
         std::lock_guard<std::mutex> guard(g_job.lock);
         g_job.error = message;
@@ -83,6 +106,11 @@ void Run(std::wstring url, std::wstring fileName) {
                                                        WINHTTP_DEFAULT_ACCEPT_TYPES,
                                                        WINHTTP_FLAG_SECURE)
                                 : nullptr;
+    // Release assets 302 to objects.githubusercontent.com; the default policy is
+    // to refuse, which is exactly what broke the first attempt.
+    DWORD redirect = WINHTTP_OPTION_REDIRECT_POLICY_ALWAYS;
+    ::WinHttpSetOption(request, WINHTTP_OPTION_REDIRECT_POLICY, &redirect, sizeof(redirect));
+
     const wchar_t* headers = L"User-Agent: Gyp\r\n";
     bool ok = request && ::WinHttpSendRequest(request, headers, static_cast<DWORD>(-1L),
                                               WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
@@ -173,6 +201,7 @@ void StartUpdateDownload(const std::wstring& url, const std::wstring& fileName) 
     g_job.finished.store(false);
     g_job.failed.store(false);
     g_job.active.store(true);
+    LogLine(L"start " + url);
     std::thread([url, fileName]() { Run(url, fileName); }).detach();
 }
 
@@ -185,6 +214,8 @@ float UpdateDownloadProgress() {
     if (total <= 0) return -1.0f;
     return static_cast<float>(g_job.received.load()) / static_cast<float>(total);
 }
+
+long long UpdateDownloadReceived() { return g_job.received.load(); }
 
 std::wstring UpdateDownloadPath() {
     std::lock_guard<std::mutex> guard(g_job.lock);

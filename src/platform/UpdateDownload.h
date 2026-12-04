@@ -14,6 +14,7 @@ bool UpdateDownloadActive();      // a transfer is running
 bool UpdateDownloadFinished();    // finished successfully (sticky)
 bool UpdateDownloadFailed();      // finished with an error (sticky)
 float UpdateDownloadProgress();   // 0..1, or -1 while the size is unknown
+long long UpdateDownloadReceived();  // bytes written so far
 std::wstring UpdateDownloadPath();   // saved file, once finished
 std::wstring UpdateDownloadError();  // failure text
 void ClearUpdateDownload();

@@ -46,6 +46,7 @@ enum class Phase { Idle, Checking, UpToDate, Found, Failed };
 constexpr int kHitNone = 0;
 constexpr int kHitAction = 1;
 constexpr int kHitClose = 2;
+constexpr int kHitLink = 4;
 constexpr float kTitleBar = 44.0f;
 constexpr float kHeight = 300.0f;
 
@@ -489,23 +490,44 @@ void Paint(State& state) {
         }
     }
 
-    if (state.phase == Phase::Found && !state.notes.empty() && state.smallFormat && state.dwrite) {
+    // Details live in the release page: one clickable line instead of a wall of text.
+    if (state.phase == Phase::Found && !state.url.empty() && state.bodyFormat) {
         ComPtr<IDWriteTextLayout> layout;
-        const float notesWidth = width - 56.0f * scale;
-        const float notesTop = 196.0f * scale;
-        const D2D1_RECT_F actionRect = ActionRect(state);
-        const float notesHeight = std::max(24.0f * scale, actionRect.top - 10.0f * scale - notesTop);
-        if (SUCCEEDED(state.dwrite->CreateTextLayout(
-                state.notes.c_str(), static_cast<UINT32>(state.notes.size()),
-                state.smallFormat.Get(), notesWidth, notesHeight, layout.GetAddressOf()))) {
+        const float linkWidth = width - 48.0f * scale;
+        const std::wstring text = L"\u67e5\u770b\u66f4\u65b0\u8be6\u60c5";
+        if (SUCCEEDED(state.dwrite->CreateTextLayout(text.c_str(), static_cast<UINT32>(text.size()),
+                                                     state.bodyFormat.Get(), linkWidth,
+                                                     24.0f * scale, layout.GetAddressOf()))) {
             layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-            // Clip so long release notes can never run under the button.
-            target->PushAxisAlignedClip(
-                D2D1::RectF(0.0f, notesTop, width, notesTop + notesHeight),
-                D2D1_ANTIALIAS_MODE_ALIASED);
-            target->DrawTextLayout(D2D1::Point2F((width - notesWidth) * 0.5f, notesTop),
-                                   layout.Get(), secondaryBrush.Get());
-            target->PopAxisAlignedClip();
+            const D2D1_RECT_F linkRect =
+                D2D1::RectF((width - linkWidth) * 0.5f, 194.0f * scale,
+                            (width + linkWidth) * 0.5f, 216.0f * scale);
+            if (state.hover == kHitLink) {
+                ComPtr<ID2D1SolidColorBrush> fill;
+                target->CreateSolidColorBrush(WithAlpha(theme.hover, std::max(0.12f, theme.hover.a)),
+                                              fill.GetAddressOf());
+                if (fill) {
+                    target->FillRoundedRectangle(
+                        D2D1::RoundedRect(linkRect, 5.0f * scale, 5.0f * scale), fill.Get());
+                }
+            }
+            target->DrawTextLayout(D2D1::Point2F(linkRect.left, linkRect.top + 2.0f * scale),
+                                   layout.Get(), accentBrush.Get());
+            // Underline so it reads as a link, not as another status line.
+            ComPtr<IDWriteTextLayout> measure;
+            if (SUCCEEDED(state.dwrite->CreateTextLayout(text.c_str(),
+                                                         static_cast<UINT32>(text.size()),
+                                                         state.bodyFormat.Get(), linkWidth,
+                                                         24.0f * scale, measure.GetAddressOf()))) {
+                DWRITE_TEXT_METRICS metrics{};
+                if (SUCCEEDED(measure->GetMetrics(&metrics))) {
+                    const float lineLeft = (width - metrics.width) * 0.5f;
+                    const float lineY = linkRect.top + metrics.height - 3.0f * scale;
+                    target->DrawLine(D2D1::Point2F(lineLeft, lineY),
+                                     D2D1::Point2F(lineLeft + metrics.width, lineY),
+                                     accentBrush.Get(), 1.0f);
+                }
+            }
         }
     }
 
@@ -601,6 +623,20 @@ int HitTest(const State& state, POINT pt) {
         static_cast<float>(pt.y) >= close.top && static_cast<float>(pt.y) <= close.bottom) {
         return kHitClose;
     }
+    if (state.phase == Phase::Found && !state.url.empty()) {
+        RECT frame{};
+        ::GetClientRect(state.hwnd, &frame);
+        const float clientWidth = static_cast<float>(frame.right);
+        const float linkWidth = clientWidth - 48.0f * state.scale;
+        const D2D1_RECT_F linkRect =
+            D2D1::RectF((clientWidth - linkWidth) * 0.5f, 194.0f * state.scale,
+                        (clientWidth + linkWidth) * 0.5f, 216.0f * state.scale);
+        if (static_cast<float>(pt.x) >= linkRect.left && static_cast<float>(pt.x) <= linkRect.right &&
+            static_cast<float>(pt.y) >= linkRect.top && static_cast<float>(pt.y) <= linkRect.bottom) {
+            return kHitLink;
+        }
+    }
+
     const D2D1_RECT_F action = ActionRect(state);
     if (static_cast<float>(pt.x) >= action.left && static_cast<float>(pt.x) <= action.right &&
         static_cast<float>(pt.y) >= action.top && static_cast<float>(pt.y) <= action.bottom) {
@@ -691,6 +727,9 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             default:
                 break;  // 正在检查 / 初始: nothing to do
             }
+            return 0;
+        case kHitLink:
+            OpenPage();
             return 0;
         case kHitClose:
             g_state.done = true;

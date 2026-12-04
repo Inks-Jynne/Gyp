@@ -705,7 +705,15 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
         } else if (progress >= 0.0f) {
             ::swprintf_s(label, L"下载 %d%%", static_cast<int>(progress * 100.0f));
         } else {
-            ::swprintf_s(label, L"下载中");
+            // No Content-Length from the CDN: show how much has arrived instead.
+            const long long bytes = platform::UpdateDownloadReceived();
+            if (bytes > 1024 * 1024) {
+                ::swprintf_s(label, L"下载 %lld MB", bytes / (1024 * 1024));
+            } else if (bytes > 0) {
+                ::swprintf_s(label, L"下载 %lld KB", bytes / 1024);
+            } else {
+                ::swprintf_s(label, L"下载中");
+            }
         }
         if (fonts_.caption) {
             auto textBrush = Brush(done ? theme_.accent : theme_.textSecondary);
