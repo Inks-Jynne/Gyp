@@ -23,6 +23,9 @@ public:
 
     void SetLayoutRect(const D2D1_RECT_F& rect);
     void OnModelChanged(const std::vector<Item>& items);
+    // Warm the icon cache in the background so the first visit to a category does
+    // not pay the decode cost inside one frame.
+    void QueueIconWarmup(const std::vector<Item>& items);
     void SnapToLayout(const std::vector<Item>& items);
     void OnCategoryChanged();
     void OnScaleChanged();
@@ -99,6 +102,9 @@ private:
     int insertIndex_ = 0;
     bool dragging_ = false;
     // Category switch: the new content fades and rises into place (clock-driven).
+    std::vector<Item> warmQueue_;                   // icons decoded a few per frame
+    std::wstring categoryId_;                       // category currently shown
+    std::unordered_map<std::wstring, float> scrollMemory_;  // scroll per category
     float switchAlpha_ = 1.0f;
     ULONGLONG switchTick_ = 0;
     bool switchFading_ = false;

@@ -404,6 +404,15 @@ void MainWindow::TickAnimation() {
     const std::vector<Item>& items = CurrentItems();
     bool active = grid_.Animate(dt, items);
     active = sidebar_.Animate(dt) || active;
+    if (!iconsWarmed_) {
+        iconsWarmed_ = true;
+        std::vector<Item> all;
+        for (const Category& category : model_.Categories()) {
+            for (const Item& item : category.items) all.push_back(item);
+        }
+        grid_.QueueIconWarmup(all);
+    }
+
     if (platform::UpdateDownloadActive()) {
         active = true;  // keeps the update chip ticking
     } else if (platform::UpdateDownloadFinished() && !updateRelaunchStarted_) {

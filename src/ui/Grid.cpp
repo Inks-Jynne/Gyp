@@ -114,7 +114,7 @@ void Grid::SnapToLayout(const std::vector<Item>& items) {
 void Grid::OnCategoryChanged() {
     // A soft hand-over: the new list fades and drifts up into place instead of
     // snapping in while the sidebar capsule is still travelling.
-    switchAlpha_ = 0.0f;
+    switchAlpha_ = 0.22f;
     switchTick_ = ::GetTickCount64();
     switchFading_ = true;
 
@@ -129,7 +129,18 @@ void Grid::OnCategoryChanged() {
     dragging_ = false;
     pressing_ = false;
     dragIndex_ = -1;
-    scroll_ = 0.0f;
+    // Remember where each category was scrolled to, so switching back and forth
+    // does not jump to the top and lose the user's place.
+    {
+        const Category* previous = owner_ ? owner_->CurrentCategory() : nullptr;
+        (void)previous;
+        if (!categoryId_.empty()) scrollMemory_[categoryId_] = scroll_;
+        const Category* current = owner_ ? owner_->CurrentCategory() : nullptr;
+        if (current) categoryId_ = current->id;
+        const auto remembered = scrollMemory_.find(categoryId_);
+        scroll_ = remembered != scrollMemory_.end() ? remembered->second : 0.0f;
+        scrollTarget_ = scroll_;
+    }
     scrollTarget_ = 0.0f;
 }
 
@@ -281,6 +292,13 @@ bool Grid::IsMissingItem(const Item& item) {
     }
     missingCache_[item.id] = missing;
     return missing;
+}
+
+void Grid::QueueIconWarmup(const std::vector<Item>& items) {
+    for (const Item& item : items) {
+        const std::wstring key = item.id + L"@" + std::to_wstring(owner_ ? owner_->IconSize() : 0);
+        if (iconBitmaps_.find(key) == iconBitmaps_.end()) warmQueue_.push_back(item);
+    }
 }
 
 ID2D1Bitmap* Grid::IconBitmapFor(const Item& item, ID2D1RenderTarget* target) {
@@ -548,7 +566,7 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
     Microsoft::WRL::ComPtr<ID2D1Layer> switchLayer;
     if (switchAlpha_ < 0.999f && SUCCEEDED(target->CreateLayer(&switchLayer)) && switchLayer) {
         // Fades the whole list (cells, empty state, scrollbar) as one surface.
-        const float rise = (1.0f - switchAlpha_) * 9.0f * metrics.cellW / 96.0f;
+        const float rise = (1.0f - switchAlpha_) * 6.0f * metrics.cellW / 96.0f;
         const D2D1_LAYER_PARAMETERS params = D2D1::LayerParameters(
             D2D1::InfiniteRect(), nullptr, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
             D2D1::Matrix3x2F::Translation(0.0f, rise), switchAlpha_, nullptr,
@@ -651,6 +669,16 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
     if (switchLayer) target->PopLayer();
     target->PopAxisAlignedClip();
 
+    // Decode a few pending icons per frame; cheap here, and it makes the next
+    // category switch instant instead of stalling inside one paint.
+    if (!warmQueue_.empty()) {
+        for (int i = 0; i < 4 && !warmQueue_.empty(); ++i) {
+            IconBitmapFor(warmQueue_.back(), target);
+            warmQueue_.pop_back();
+        }
+        if (owner_) owner_->RequestAnimationFrame();
+    }
+
     // External drop: a borderless rounded receive zone that fades in, with a hint
     // pill naming the category the files will land in.
     // The fade is a pure function of the clock, so it behaves the same whether or
@@ -741,8 +769,8 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
 void Grid::AdvanceSwitchFade() {
     if (!switchFading_) return;
     const float elapsed = static_cast<float>(::GetTickCount64() - switchTick_) / 1000.0f;
-    const float t = std::clamp(elapsed / 0.17f, 0.0f, 1.0f);
-    switchAlpha_ = 1.0f - (1.0f - t) * (1.0f - t);  // ease-out
+    const float t = std::clamp(elapsed / 0.16f, 0.0f, 1.0f);
+    switchAlpha_ = 0.22f + 0.78f * (1.0f - (1.0f - t) * (1.0f - t));  // ease-out
     if (t >= 1.0f) {
         switchAlpha_ = 1.0f;
         switchFading_ = false;

@@ -217,6 +217,7 @@ private:
     int externalDropCategory_ = -1;
     UINT_PTR dropWatchTimer_ = 0;
     bool frameRequested_ = false;  // set by RequestAnimationFrame during a tick
+    bool iconsWarmed_ = false;             // icon cache prefilled after startup
     bool updateRelaunchStarted_ = false;   // handing over to the update script
     ULONGLONG updateFinishedAt_ = 0;       // when the download completed
     ULONGLONG lastDropTick_ = 0;
