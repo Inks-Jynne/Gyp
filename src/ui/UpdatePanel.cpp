@@ -573,32 +573,8 @@ void Paint(State& state) {
             const D2D1_RECT_F linkRect =
                 D2D1::RectF((width - linkWidth) * 0.5f, 194.0f * scale,
                             (width + linkWidth) * 0.5f, 216.0f * scale);
-            if (state.hover == kHitLink) {
-                ComPtr<ID2D1SolidColorBrush> fill;
-                target->CreateSolidColorBrush(WithAlpha(theme.hover, std::max(0.12f, theme.hover.a)),
-                                              fill.GetAddressOf());
-                if (fill) {
-                    target->FillRoundedRectangle(
-                        D2D1::RoundedRect(linkRect, 5.0f * scale, 5.0f * scale), fill.Get());
-                }
-            }
             target->DrawTextLayout(D2D1::Point2F(linkRect.left, linkRect.top + 2.0f * scale),
                                    layout.Get(), accentBrush.Get());
-            // Underline so it reads as a link, not as another status line.
-            ComPtr<IDWriteTextLayout> measure;
-            if (SUCCEEDED(state.dwrite->CreateTextLayout(text.c_str(),
-                                                         static_cast<UINT32>(text.size()),
-                                                         state.bodyFormat.Get(), linkWidth,
-                                                         24.0f * scale, measure.GetAddressOf()))) {
-                DWRITE_TEXT_METRICS metrics{};
-                if (SUCCEEDED(measure->GetMetrics(&metrics))) {
-                    const float lineLeft = (width - metrics.width) * 0.5f;
-                    const float lineY = linkRect.top + metrics.height - 3.0f * scale;
-                    target->DrawLine(D2D1::Point2F(lineLeft, lineY),
-                                     D2D1::Point2F(lineLeft + metrics.width, lineY),
-                                     accentBrush.Get(), 1.0f);
-                }
-            }
         }
     }
 
