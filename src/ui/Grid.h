@@ -108,6 +108,7 @@ private:
     float switchAlpha_ = 1.0f;
     ULONGLONG switchTick_ = 0;
     bool switchFading_ = false;
+    bool switchQuick_ = false;   // a second switch reuses a shorter fade
 
     bool settling_ = false;          // visual hand-off after the release
     ULONGLONG settleTick_ = 0;       // start of the settle animation

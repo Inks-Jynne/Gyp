@@ -241,8 +241,6 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
 
     const bool pillHidden =
         (dragging_ || dragSettling_) && dragIndex_ >= 0 && dragIndex_ == currentIndex;
-    if (currentIndex >= 0) UpdatePill();
-
     if (currentIndex >= 0 && selY_ >= 0.0f && selectedBrush && !pillHidden) {
         const float pad = kSidePadding * scale;
         // Directional deformation: the leading edge reaches out first, the trailing

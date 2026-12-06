@@ -114,9 +114,13 @@ void Grid::SnapToLayout(const std::vector<Item>& items) {
 void Grid::OnCategoryChanged() {
     // A soft hand-over: the new list fades and drifts up into place instead of
     // snapping in while the sidebar capsule is still travelling.
-    switchAlpha_ = 0.22f;
+    // A second click while the first fade is still running gets a shorter one, so
+    // rapid switching does not keep the icons at low opacity.
+    const bool alreadyFading = switchFading_;
+    switchAlpha_ = alreadyFading ? 0.55f : 0.22f;
     switchTick_ = ::GetTickCount64();
     switchFading_ = true;
+    switchQuick_ = alreadyFading;
 
     settling_ = false;
     settleItemId_.clear();
@@ -141,7 +145,6 @@ void Grid::OnCategoryChanged() {
         scroll_ = remembered != scrollMemory_.end() ? remembered->second : 0.0f;
         scrollTarget_ = scroll_;
     }
-    scrollTarget_ = 0.0f;
 }
 
 void Grid::OnScaleChanged() {
@@ -769,8 +772,10 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
 void Grid::AdvanceSwitchFade() {
     if (!switchFading_) return;
     const float elapsed = static_cast<float>(::GetTickCount64() - switchTick_) / 1000.0f;
-    const float t = std::clamp(elapsed / 0.16f, 0.0f, 1.0f);
-    switchAlpha_ = 0.22f + 0.78f * (1.0f - (1.0f - t) * (1.0f - t));  // ease-out
+    const float duration = switchQuick_ ? 0.08f : 0.16f;
+    const float base = switchQuick_ ? 0.55f : 0.22f;
+    const float t = std::clamp(elapsed / duration, 0.0f, 1.0f);
+    switchAlpha_ = base + (1.0f - base) * (1.0f - (1.0f - t) * (1.0f - t));  // ease-out
     if (t >= 1.0f) {
         switchAlpha_ = 1.0f;
         switchFading_ = false;

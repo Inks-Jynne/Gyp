@@ -216,6 +216,8 @@ private:
     bool externalDrag_ = false;
     int externalDropCategory_ = -1;
     UINT_PTR dropWatchTimer_ = 0;
+    UINT_PTR saveDebounceTimer_ = 0;
+    bool saveDirty_ = false;
     bool frameRequested_ = false;  // set by RequestAnimationFrame during a tick
     bool iconsWarmed_ = false;             // icon cache prefilled after startup
     bool updateRelaunchStarted_ = false;   // handing over to the update script
