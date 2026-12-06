@@ -3,6 +3,15 @@
 版本号对应 `CMakeLists.txt` 的 `project(Gyp VERSION …)` 与 `res/app.rc` 的 `VS_VERSION_INFO`。
 
 
+## 1.0.7
+
+### 修复
+
+- **标题栏关闭按钮的崩溃（use-after-free）**：`PaintTitleBar()` 里用 `mark = white.Get()` 把临时 `ComPtr` 的裸指针存了下来，`white` 一出作用域画刷就被释放，紧接着两次 `DrawLine` 仍在使用该指针 —— 鼠标移入关闭按钮即访问冲突、窗口失去响应。现改为让 `mark` 本身持有 `ComPtr<ID2D1SolidColorBrush>`，覆盖两次 `DrawLine` 的完整生命周期，仅在调用绘制 API 时取 `.Get()`。红底白叉的视觉效果保持不变。
+
+### 说明
+
+- 该缺陷由 1.0.5 引入（关闭按钮改红底白叉那次），影响 1.0.5 与 1.0.6。
 ## 1.0.6
 
 按独立测试反馈修掉三个可复现问题，并把保存与动效的重活从交互路径上移开。

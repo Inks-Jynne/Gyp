@@ -820,10 +820,11 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
                     D2D1::RoundedRect(fill, 4.0f * scale_, 4.0f * scale_), hoverBrush.Get());
             }
         }
-        ID2D1Brush* mark = glyphBrush.Get();
-        if (hot && id == 2) {
-            if (auto white = Brush(D2D1::ColorF(0xFFFFFF))) mark = white.Get();
-        }
+        // The glyph brush must outlive both DrawLine calls: holding a raw pointer
+        // to a temporary ComPtr was a use-after-free that crashed the paint thread
+        // the moment the close button was hovered.
+        Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> mark = glyphBrush;
+        if (hot && id == 2) mark = Brush(D2D1::ColorF(0xFFFFFF));
         const float cx = buttonRect.left + buttonWidth * 0.5f;
         const float cy = height * 0.5f;
         if (id == 1) {
@@ -832,14 +833,14 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
             for (int i = -1; i <= 1; ++i) {
                 target->FillEllipse(
                     D2D1::Ellipse(D2D1::Point2F(cx + static_cast<float>(i) * gap, cy), dot, dot),
-                    mark);
+                    mark.Get());
             }
         } else {
             const float d = 4.5f * scale_;
-            target->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d), mark,
-                             1.2f * scale_);
-            target->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d), mark,
-                             1.2f * scale_);
+            target->DrawLine(D2D1::Point2F(cx - d, cy - d), D2D1::Point2F(cx + d, cy + d),
+                             mark.Get(), 1.2f * scale_);
+            target->DrawLine(D2D1::Point2F(cx + d, cy - d), D2D1::Point2F(cx - d, cy + d),
+                             mark.Get(), 1.2f * scale_);
         }
     }
 }
