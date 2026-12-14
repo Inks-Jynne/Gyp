@@ -6,9 +6,17 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <condition_variable>
 #include <cstdio>
 #include <fstream>
+#include <mutex>
 #include <sstream>
+#include <thread>
+#include <vector>
 
 namespace tb {
 namespace {
@@ -104,9 +112,28 @@ ParseResult ParseInto(const std::string& text, Model& model, std::wstring& error
         return ParseResult::Error;
     }
 
-    const int version = doc.value("version", Store::kFormatVersion);
-    if (version > Store::kFormatVersion) {
-        return ParseResult::TooNew;
+    // The version field must be an integer. A wrong type is just another kind of
+    // corruption: report it so Load() can fall back to the backup copy.
+    bool tooNew = false;
+    if (doc.contains("version")) {
+        const Json& v = doc["version"];
+        if (v.is_number_unsigned()) {
+            const std::uint64_t raw = v.get<std::uint64_t>();
+            if (raw > static_cast<std::uint64_t>(Store::kFormatVersion)) tooNew = true;
+        } else if (v.is_number_integer()) {
+            if (v.get<std::int64_t>() > Store::kFormatVersion) tooNew = true;
+        } else if (v.is_number_float()) {
+            const double raw = v.get<double>();
+            if (!std::isfinite(raw) || std::floor(raw) != raw || raw < -2147483648.0 ||
+                raw > 2147483647.0) {
+                error = L"version \u5b57\u6bb5\u7c7b\u578b\u65e0\u6548";
+                return ParseResult::Error;
+            }
+            if (raw > Store::kFormatVersion) tooNew = true;
+        } else {
+            error = L"version \u5b57\u6bb5\u7c7b\u578b\u65e0\u6548";
+            return ParseResult::Error;
+        }
     }
 
     model.Reset();
@@ -175,7 +202,7 @@ ParseResult ParseInto(const std::string& text, Model& model, std::wstring& error
             model.Categories().push_back(std::move(c));
         }
     }
-    return ParseResult::Ok;
+    return tooNew ? ParseResult::TooNew : ParseResult::Ok;
 }
 
 std::wstring TimestampForFileName() {
@@ -189,13 +216,166 @@ std::wstring TimestampForFileName() {
 
 } // namespace
 
-Store::Store() {
-    worker_ = std::thread([this] { WorkerLoop(); });
+struct Store::Impl {
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::string pending;
+    std::uint64_t pendingGen = 0;
+    bool hasPending = false;
+    bool immediate = false;
+    bool writing = false;
+    bool quit = false;
+    bool readOnly = false;
+    bool writeFailed = false;
+    bool workerExited = false;
+    bool recoveredFromBackup = false;
+    std::uint64_t requestedGen = 0;
+    std::uint64_t attemptedGen = 0;
+    std::uint64_t succeededGen = 0;
+    std::chrono::steady_clock::time_point requestedAt{};
+    std::chrono::steady_clock::time_point firstPendingAt{};
+    std::chrono::steady_clock::time_point retryAfter{};
+    std::thread worker;
+
+    void WorkerLoop();
+    bool WriteAtomic(const std::string& json);
+};
+
+bool Store::Impl::WriteAtomic(const std::string& json) {
+    if (!paths::EnsureDataDirs()) return false;
+    const std::wstring path = paths::JsonPath();
+    const std::wstring tmp = path + L".tmp";
+    const std::wstring bak = path + L".bak";
+
+    HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    bool ok = true;
+    DWORD written = 0;
+    ok = ::WriteFile(h, json.data(), static_cast<DWORD>(json.size()), &written, nullptr) != FALSE &&
+         written == json.size();
+    if (ok) ok = ::FlushFileBuffers(h) != FALSE;
+    ::CloseHandle(h);
+    if (!ok) {
+        ::DeleteFileW(tmp.c_str());
+        return false;
+    }
+
+    bool installed = false;
+    if (recoveredFromBackup) {
+        // Keep the verified backup: replace the main file without touching .bak.
+        installed = ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+        if (installed) recoveredFromBackup = false;
+    } else {
+        installed = ::ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(),
+                                   REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr) != FALSE;
+        if (!installed) {
+            installed = ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
+        }
+    }
+    if (!installed) {
+        ::DeleteFileW(tmp.c_str());
+        return false;
+    }
+    return true;
+}
+
+void Store::Impl::WorkerLoop() {
+    std::unique_lock<std::mutex> lock(mutex);
+    for (;;) {
+        if (quit) break;
+        if (!hasPending) {
+            cv.wait(lock, [this] { return quit || hasPending; });
+            continue;
+        }
+        const auto now = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point due;
+        if (retryAfter.time_since_epoch().count() != 0) {
+            due = retryAfter;
+        } else if (immediate) {
+            due = now;
+        } else {
+            due = requestedAt + std::chrono::milliseconds(Store::kDebounceMs);
+            if (firstPendingAt.time_since_epoch().count() != 0) {
+                const auto ceiling = firstPendingAt + std::chrono::milliseconds(Store::kMaxDelayMs);
+                if (ceiling < due) due = ceiling;
+            }
+        }
+        if (due > now) {
+            // Woken early by a newer request; recompute the deadline.
+            cv.wait_until(lock, due);
+            continue;
+        }
+
+        std::string job = std::move(pending);
+        const std::uint64_t gen = pendingGen;
+        hasPending = false;
+        immediate = false;
+        writing = true;
+        retryAfter = {};
+        lock.unlock();
+        const bool ok = WriteAtomic(job);
+        lock.lock();
+        writing = false;
+        if (quit) {
+            // Shutting down: one attempt is all the exit path waits for. The exit
+            // flush observed attemptedGen; nothing else may block the destructor.
+            attemptedGen = std::max(attemptedGen, gen);
+            cv.notify_all();
+            break;
+        }
+        attemptedGen = std::max(attemptedGen, gen);
+        if (ok) {
+            succeededGen = std::max(succeededGen, gen);
+            writeFailed = false;
+            retryAfter = {};
+            if (hasPending) {
+                // A newer snapshot arrived while we were writing. Give it its own
+                // debounce window so the newest state is what lands next.
+                requestedAt = std::chrono::steady_clock::now();
+                if (firstPendingAt.time_since_epoch().count() == 0) firstPendingAt = requestedAt;
+            } else {
+                firstPendingAt = {};
+            }
+        } else {
+            writeFailed = true;
+            if (!hasPending) {
+                // Keep this snapshot for the automatic retry; if a newer snapshot
+                // arrived during the failed write it already replaced this one.
+                pending = std::move(job);
+                pendingGen = gen;
+                hasPending = true;
+            }
+            firstPendingAt = {};
+            retryAfter = std::chrono::steady_clock::now() + std::chrono::milliseconds(Store::kRetryMs);
+        }
+        cv.notify_all();
+    }
+    workerExited = true;
+    cv.notify_all();
+}
+
+Store::Store() : impl_(std::make_shared<Impl>()) {
+    auto state = impl_;
+    impl_->worker = std::thread([state] { state->WorkerLoop(); });
 }
 
 Store::~Store() { Shutdown(); }
 
+void Store::SetReadOnly(bool value) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->readOnly = value;
+}
+
+bool Store::ReadOnly() const {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    return impl_->readOnly;
+}
+
 bool Store::Load(Model& model, LoadReport& report) {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    impl_->readOnly = false;
+    impl_->recoveredFromBackup = false;
     report = LoadReport{};
     const std::wstring path = paths::JsonPath();
     std::wstring error;
@@ -222,7 +402,7 @@ bool Store::Load(Model& model, LoadReport& report) {
             report.loaded = true;
             report.tooNew = true;
             report.detail = L"data.json 使用的数据格式版本比当前程序新，已进入只读模式。";
-            readOnly_ = true;
+            impl_->readOnly = true;
             return true;
         }
         report.detail = error;
@@ -238,11 +418,11 @@ bool Store::Load(Model& model, LoadReport& report) {
             report.loaded = true;
             report.usedBackup = true;
             report.tooNew = (result == ParseResult::TooNew);
-            if (report.tooNew) readOnly_ = true;
+            if (report.tooNew) impl_->readOnly = true;
             report.detail = L"data.json 无法读取，已从 data.json.bak 恢复。";
             // Move the broken file out of the way and protect the verified
             // backup: the next save must not rotate the corrupt file into .bak.
-            recoveredFromBackup_ = true;
+            impl_->recoveredFromBackup = true;
             if (haveMain) {
                 const std::wstring corruptPath = path + L".corrupt-" + TimestampForFileName();
                 if (::MoveFileExW(path.c_str(), corruptPath.c_str(), MOVEFILE_REPLACE_EXISTING)) {
@@ -323,149 +503,108 @@ std::string Store::Serialize(const Model& model) {
     return doc.dump(2, ' ', false, Json::error_handler_t::replace);
 }
 
-bool Store::WriteAtomic(const std::string& json) {
-    const std::wstring dir = paths::DataDir();
-    if (!paths::EnsureDataDirs()) {
-        writeFailed_.store(true, std::memory_order_relaxed);
-        return false;
-    }
-    const std::wstring path = paths::JsonPath();
-    const std::wstring tmp = path + L".tmp";
-    const std::wstring bak = path + L".bak";
 
-    HANDLE h = ::CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
-                             FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        writeFailed_.store(true, std::memory_order_relaxed);
-        return false;
+std::uint64_t Store::RequestSave(std::string json, bool urgent) {
+    auto state = impl_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->readOnly || state->quit) return state->requestedGen;
+    const auto now = std::chrono::steady_clock::now();
+    const bool wasPending = state->hasPending;
+    const bool keepImmediate = wasPending && state->immediate;
+    ++state->requestedGen;
+    state->pending = std::move(json);
+    state->pendingGen = state->requestedGen;
+    state->hasPending = true;
+    state->immediate = urgent || keepImmediate;
+    state->requestedAt = now;
+    state->retryAfter = {};
+    if (!wasPending || state->firstPendingAt.time_since_epoch().count() == 0) {
+        state->firstPendingAt = now;
     }
-    bool ok = true;
-    DWORD written = 0;
-    ok = ::WriteFile(h, json.data(), static_cast<DWORD>(json.size()), &written, nullptr) != FALSE &&
-         written == json.size();
-    if (ok) ok = ::FlushFileBuffers(h) != FALSE;
-    ::CloseHandle(h);
-    if (!ok) {
-        ::DeleteFileW(tmp.c_str());
-        writeFailed_.store(true, std::memory_order_relaxed);
-        return false;
-    }
-
-    bool installed = false;
-    if (recoveredFromBackup_) {
-        // Keep the verified backup: replace the main file without touching .bak.
-        installed = ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
-        if (installed) recoveredFromBackup_ = false;
-    } else {
-        installed = ::ReplaceFileW(path.c_str(), tmp.c_str(), bak.c_str(),
-                                   REPLACEFILE_IGNORE_MERGE_ERRORS, nullptr, nullptr) != FALSE;
-        if (!installed) {
-            installed = ::MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING) != FALSE;
-        }
-    }
-    if (!installed) {
-        ::DeleteFileW(tmp.c_str());
-        writeFailed_.store(true, std::memory_order_relaxed);
-        return false;
-    }
-    (void)dir;
-    writeFailed_.store(false, std::memory_order_relaxed);
-    return true;
+    state->cv.notify_all();
+    return state->requestedGen;
 }
 
-void Store::RequestSave(std::string json) {
-    if (readOnly_) return;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const bool wasPending = hasPending_;
-        pending_ = std::move(json);
-        hasPending_ = true;
-        immediate_ = false;
-        requestedAt_ = std::chrono::steady_clock::now();
-        if (!wasPending) firstPendingAt_ = requestedAt_;
-    }
-    cv_.notify_all();
+void Store::RetryFailed() {
+    auto state = impl_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    if (state->readOnly || state->quit || !state->hasPending) return;
+    const auto now = std::chrono::steady_clock::now();
+    state->immediate = true;
+    state->retryAfter = {};
+    state->requestedAt = now;
+    if (state->firstPendingAt.time_since_epoch().count() == 0) state->firstPendingAt = now;
+    state->cv.notify_all();
 }
 
-void Store::SaveNow(const std::string& json) {
-    if (readOnly_) return;
-    std::unique_lock<std::mutex> lock(mutex_);
-    pending_ = json;
-    hasPending_ = true;
-    immediate_ = true;
-    cv_.notify_all();
-    cv_.wait(lock, [this] { return !hasPending_ && !writing_; });
+bool Store::WaitForAttempt(std::uint64_t generation, std::chrono::milliseconds timeout) {
+    auto state = impl_;
+    std::unique_lock<std::mutex> lock(state->mutex);
+    state->cv.wait_for(lock, timeout, [&] {
+        return state->attemptedGen >= generation || state->quit;
+    });
+    return state->attemptedGen >= generation;
+}
+
+bool Store::SaveNow(const std::string& json, std::chrono::milliseconds timeout) {
+    if (ReadOnly()) return true;
+    const std::uint64_t generation = RequestSave(json, true);
+    if (!WaitForAttempt(generation, timeout)) return false;
+    auto state = impl_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->succeededGen >= generation && !state->writeFailed;
 }
 
 void Store::Flush() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    if (quit_) return;
-    if (!hasPending_ && !writing_) return;
-    immediate_ = true;
-    cv_.notify_all();
-    cv_.wait(lock, [this] { return !hasPending_ && !writing_; });
+    auto state = impl_;
+    std::uint64_t target = 0;
+    {
+        std::lock_guard<std::mutex> lock(state->mutex);
+        if (state->quit || state->readOnly) return;
+        target = state->requestedGen;
+        if (state->attemptedGen >= target) return;
+    }
+    WaitForAttempt(target, std::chrono::milliseconds(5000));
 }
 
 void Store::Shutdown() {
+    auto state = impl_;
     {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (quit_) return;
-        quit_ = true;
+        std::lock_guard<std::mutex> lock(state->mutex);
+        state->quit = true;
     }
-    cv_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    state->cv.notify_all();
+    {
+        std::unique_lock<std::mutex> lock(state->mutex);
+        state->cv.wait_for(lock, std::chrono::milliseconds(500), [&] { return state->workerExited; });
+    }
+    if (state->worker.joinable()) {
+        bool exited = false;
+        {
+            std::lock_guard<std::mutex> lock(state->mutex);
+            exited = state->workerExited;
+        }
+        if (exited) state->worker.join();
+        else state->worker.detach();
+    }
 }
 
-void Store::WorkerLoop() {
-    std::unique_lock<std::mutex> lock(mutex_);
-    for (;;) {
-        cv_.wait(lock, [this] { return quit_ || hasPending_; });
-        if (quit_ && !hasPending_) return;
+bool Store::LastWriteFailed() const {
+    auto state = impl_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->writeFailed;
+}
 
-        if (!immediate_) {
-            // Write no later than kMaxDelayMs after the *first* unsaved change, so
-            // a stream of edits cannot postpone the save forever.
-            auto deadline = requestedAt_ + std::chrono::milliseconds(kDebounceMs);
-            if (firstPendingAt_.time_since_epoch().count() != 0) {
-                const auto ceiling = firstPendingAt_ + std::chrono::milliseconds(kMaxDelayMs);
-                if (ceiling < deadline) deadline = ceiling;
-            }
-            if (!quit_) {
-                // Wakes early when a newer request arrives; loop and re-arm.
-                if (cv_.wait_until(lock, deadline) != std::cv_status::timeout) {
-                    if (quit_ && !hasPending_) return;
-                    continue;
-                }
-            }
-        }
-        if (!hasPending_) continue;
+bool Store::Pending() const {
+    auto state = impl_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->hasPending || state->writing;
+}
 
-        std::string job = std::move(pending_);
-        hasPending_ = false;
-        immediate_ = false;
-        writing_ = true;
-        lock.unlock();
-        const bool written = WriteAtomic(job);
-        lock.lock();
-        writing_ = false;
-        if (!written) {
-            // Keep the snapshot so a later retry (or the next edit) can still save.
-            if (!hasPending_) {
-                pending_ = std::move(job);
-                hasPending_ = true;
-                immediate_ = false;
-                requestedAt_ = std::chrono::steady_clock::now();
-                if (firstPendingAt_.time_since_epoch().count() == 0) firstPendingAt_ = requestedAt_;
-            }
-            cv_.notify_all();
-            // Back off before retrying so a read-only volume does not spin.
-            cv_.wait_for(lock, std::chrono::milliseconds(2000),
-                         [this] { return quit_ || immediate_; });
-            continue;
-        }
-        firstPendingAt_ = {};
-        cv_.notify_all();
-    }
+std::uint64_t Store::SucceededGeneration() const {
+    auto state = impl_;
+    std::lock_guard<std::mutex> lock(state->mutex);
+    return state->succeededGen;
 }
 
 } // namespace tb

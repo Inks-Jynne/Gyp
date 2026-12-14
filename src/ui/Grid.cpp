@@ -152,6 +152,11 @@ void Grid::OnScaleChanged() {
     cellPos_.clear();
 }
 
+void Grid::SyncCategoryId() {
+    const Category* current = owner_ ? owner_->CurrentCategory() : nullptr;
+    categoryId_ = current ? current->id : std::wstring();
+}
+
 void Grid::ClearBrushCache() {
     brushes_.clear();
     brushTarget_ = nullptr;
@@ -1014,37 +1019,45 @@ bool Grid::OnLeftButtonUp(POINT clientPt, const std::vector<Item>& items) {
     }
     if (!pressing_ && !dragging_) return false;
 
-    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
-
     const bool wasDragging = dragging_;
     const int dragIndex = dragIndex_;
+    const int dropSlot = insertIndex_;
     const int pressed = pressed_;
+    const D2D1_POINT_2F dragOrigin = dragOrigin_;
+    const std::wstring movingId =
+        dragIndex >= 0 && dragIndex < static_cast<int>(items.size())
+            ? items[static_cast<size_t>(dragIndex)].id
+            : std::wstring();
+
+    // Finish the interaction BEFORE releasing capture. ReleaseCapture sends
+    // WM_CAPTURECHANGED synchronously; the window handler must see an already
+    // finished drag instead of cancelling the very drop being committed.
     pressing_ = false;
+    dragging_ = false;
+    dragIndex_ = -1;
     pressed_ = -1;
+    insertIndex_ = 0;
+    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
 
-    if (wasDragging && dragIndex >= 0) {
+    if (wasDragging && dragIndex >= 0 && owner_) {
+        owner_->ClearItemDropHighlight();
         const int category = owner_->SidebarHitTest(clientPt);
+        const bool inGrid = PointInRectF(rect_, clientPt);
         if (category >= 0) {
-            // Moving to another category still commits at once.
-            dragging_ = false;
-            dragIndex_ = -1;
-            owner_->DropItemOnCategory(dragIndex, category);
-        } else {
-            // Commit the order right away so a second drag can start on the tile
-            // the user is looking at; the animation only finishes the picture.
-            const std::wstring movingId =
-                dragIndex_ >= 0 && dragIndex_ < static_cast<int>(items.size())
-                    ? items[static_cast<size_t>(dragIndex_)].id
-                    : std::wstring();
-            dragging_ = false;
-            dragIndex_ = -1;
-            owner_->MoveItemWithinCurrent(dragIndex, insertIndex_);
-
+            // Dropping on the category it already belongs to is a cancel.
+            if (category != owner_->CurrentCategoryIndex()) {
+                owner_->DropItemOnCategory(dragIndex, category);
+            }
+        } else if (inGrid && dropSlot >= 0 && dropSlot < static_cast<int>(items.size())) {
+            // A valid grid slot commits the order right away so a second drag can
+            // start on the tile the user is looking at; the animation only finishes
+            // the picture. Preview, cursor and this commit all read the same rect.
+            owner_->MoveItemWithinCurrent(dragIndex, dropSlot);
             const bool animate = owner_->AnimationsEnabled();
             if (animate && !movingId.empty()) {
                 settleItemId_ = movingId;
-                settleSlot_ = insertIndex_;
-                settleFrom_ = dragOrigin_;
+                settleSlot_ = dropSlot;
+                settleFrom_ = dragOrigin;
                 settling_ = true;
                 settleTick_ = ::GetTickCount64();
                 owner_->RequestAnimationFrame();
@@ -1052,13 +1065,12 @@ bool Grid::OnLeftButtonUp(POINT clientPt, const std::vector<Item>& items) {
                 settling_ = false;
                 settleItemId_.clear();
             }
+        } else {
+            // Released outside every valid target: snap back and keep the order.
+            settling_ = false;
+            settleItemId_.clear();
         }
-    } else {
-        dragging_ = false;
-        dragIndex_ = -1;
-    }
-
-    if (!wasDragging && pressed >= 0) {
+    } else if (!wasDragging && pressed >= 0 && owner_) {
         const int hit = HitTestIndex(clientPt, items);
         if (hit == pressed) {
             selected_ = hit;
@@ -1192,9 +1204,22 @@ void Grid::FlashItem(const std::wstring& itemId) {
     if (owner_) owner_->RequestAnimationFrame();
 }
 
+void Grid::InvalidateIcon(const std::wstring& itemId) {
+    if (itemId.empty()) return;
+    const std::wstring prefix = itemId + L"@";
+    for (auto it = iconBitmaps_.begin(); it != iconBitmaps_.end();) {
+        it = (it->first.rfind(prefix, 0) == 0) ? iconBitmaps_.erase(it) : std::next(it);
+    }
+    for (auto it = warmQueue_.begin(); it != warmQueue_.end();) {
+        it = (it->id == itemId) ? warmQueue_.erase(it) : std::next(it);
+    }
+    missingCache_.erase(itemId);
+}
+
 void Grid::CancelDrag() {
     if (!pressing_ && !dragging_ && !settling_ && !scrollbarDragging_) return;
-    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
+    // Clear our own state first: releasing capture re-enters through
+    // WM_CAPTURECHANGED, and that handler must find nothing left to cancel.
     pressing_ = false;
     dragging_ = false;
     settling_ = false;
@@ -1203,6 +1228,8 @@ void Grid::CancelDrag() {
     dragIndex_ = -1;
     insertIndex_ = 0;
     pressed_ = -1;
+    if (owner_) owner_->ClearItemDropHighlight();
+    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
     if (owner_) owner_->Repaint();
 }
 

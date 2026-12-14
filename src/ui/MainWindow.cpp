@@ -27,6 +27,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <ctime>
 #include <memory>
@@ -180,6 +181,7 @@ bool MainWindow::Create(HINSTANCE instance, bool silent) {
 
     sidebar_.Attach(this);
     grid_.Attach(this);
+    grid_.SyncCategoryId();
 
     model_.SetChangeHandler([this] { OnModelChanged(); });
 
@@ -542,12 +544,21 @@ void MainWindow::PaintGlassBackdrop(ID2D1RenderTarget* target) {
         // direction instead of only living in the corners. It reaches the middle
         // of the window and the lower half of the rail.
         Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> sweepStops;
-        const D2D1_GRADIENT_STOP sweep[4] = {
+        const D2D1_GRADIENT_STOP sweepLight[4] = {
             {0.00f, ColorFromHex(0xF8FAFF)},
             {0.38f, ColorFromHex(0xF4F6FF)},
             {0.66f, ColorFromHex(0xF0ECFC)},
             {1.00f, ColorFromHex(0xE9DDF9)},
         };
+        // 冰浅紫 in dark mode gets its own deep violet sweep. Reusing the light
+        // stops here painted an almost white sheet under pale text.
+        const D2D1_GRADIENT_STOP sweepDark[4] = {
+            {0.00f, ColorFromHex(0x141225)},
+            {0.42f, ColorFromHex(0x1A1831)},
+            {0.72f, ColorFromHex(0x221D38)},
+            {1.00f, ColorFromHex(0x29203C)},
+        };
+        const D2D1_GRADIENT_STOP* sweep = theme_.dark ? sweepDark : sweepLight;
         if (SUCCEEDED(target->CreateGradientStopCollection(sweep, 4, D2D1_GAMMA_2_2,
                                                           D2D1_EXTEND_MODE_CLAMP,
                                                           sweepStops.GetAddressOf())) &&
@@ -704,6 +715,67 @@ void MainWindow::PaintUndoBar(ID2D1RenderTarget* target) {
     }
 }
 
+D2D1_RECT_F MainWindow::SaveChipRect() const {
+    RECT client{};
+    if (!window_ || !::GetClientRect(window_, &client)) return D2D1::RectF();
+    const bool updating = platform::UpdateDownloadActive() || platform::UpdateDownloadFinished() ||
+                          platform::UpdateDownloadFailed();
+    const float height = 24.0f * scale_;
+    float right = static_cast<float>(client.right) - 2.0f * kCaptionButtonWidth * scale_ -
+                  8.0f * scale_;
+    if (updating) right -= 40.0f * scale_;
+    const float width = 168.0f * scale_;
+    const float top = (kTitleHeight * scale_ - height) * 0.5f;
+    return D2D1::RectF(right - width, top, right, top + height);
+}
+
+bool MainWindow::HitSaveChip(POINT clientPt) const {
+    if (!saveFailed_) return false;
+    const D2D1_RECT_F rect = SaveChipRect();
+    return rect.right > rect.left && static_cast<float>(clientPt.x) >= rect.left &&
+           static_cast<float>(clientPt.x) <= rect.right && static_cast<float>(clientPt.y) >= rect.top &&
+           static_cast<float>(clientPt.y) <= rect.bottom;
+}
+
+void MainWindow::PaintSaveChip(ID2D1RenderTarget* target) {
+    if (!saveFailed_ || !target) return;
+    const D2D1_RECT_F rect = SaveChipRect();
+    if (rect.right <= rect.left) return;
+    auto ground = Brush(saveChipHover_ ? theme_.hover : ColorWithAlpha(theme_.menuBackground, 0.90f));
+    auto border = Brush(theme_.menuBorder);
+    auto warn = Brush(theme_.danger);
+    auto accent = Brush(theme_.accent);
+    if (!ground || !border || !warn || !accent) return;
+    const float radius = 6.0f * scale_;
+    const D2D1_ROUNDED_RECT pill = D2D1::RoundedRect(rect, radius, radius);
+    target->FillRoundedRectangle(pill, ground.Get());
+    target->DrawRoundedRectangle(pill, border.Get(), 1.0f);
+    if (fonts_.caption) {
+        if (auto dot = Brush(theme_.danger)) {
+            target->FillEllipse(D2D1::Ellipse(D2D1::Point2F(rect.left + 12.0f * scale_,
+                                              (rect.top + rect.bottom) * 0.5f),
+                                              2.5f * scale_, 2.5f * scale_),
+                               dot.Get());
+        }
+        const wchar_t* message = L"\u66f4\u6539\u5c1a\u672a\u4fdd\u5b58";
+        target->DrawTextW(message, 6, fonts_.caption.Get(),
+                          D2D1::RectF(rect.left + 20.0f * scale_, rect.top,
+                                      rect.right - 44.0f * scale_, rect.bottom),
+                          warn.Get());
+        const wchar_t* action = L"\u91cd\u8bd5";
+        Microsoft::WRL::ComPtr<IDWriteTextLayout> layout;
+        if (SUCCEEDED(DWrite()->CreateTextLayout(action, 2, fonts_.caption.Get(),
+                                                 44.0f * scale_, rect.bottom - rect.top,
+                                                 layout.GetAddressOf())) &&
+            layout) {
+            layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            target->DrawTextLayout(D2D1::Point2F(rect.right - 52.0f * scale_, rect.top),
+                                   layout.Get(), accent.Get());
+        }
+    }
+}
+
 void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
     RECT client{};
     ::GetClientRect(window_, &client);
@@ -856,6 +928,7 @@ void MainWindow::Paint() {
     sidebar_.Paint(target, fonts_);
     grid_.Paint(target, fonts_, CurrentItems());
     PaintUndoBar(target);
+    PaintSaveChip(target);
     const HRESULT hr = target->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) DiscardDeviceResources();
 }
@@ -890,6 +963,10 @@ int MainWindow::HitTitleButton(POINT clientPt) const {
 void MainWindow::OnLeftButtonDown(POINT clientPt) {
     ::SetFocus(window_);
 
+    if (HitSaveChip(clientPt)) {
+        RetryFailedSave();
+        return;
+    }
     if (HitUndoButton(clientPt)) {
         UndoRemove();
         return;
@@ -946,6 +1023,13 @@ void MainWindow::OnLeftButtonUp(POINT clientPt) {
 }
 
 void MainWindow::OnMouseMove(POINT clientPt) {
+    if (saveFailed_) {
+        const bool over = HitSaveChip(clientPt);
+        if (over != saveChipHover_) {
+            saveChipHover_ = over;
+            Repaint();
+        }
+    }
     if (undoVisible_) {
         const bool over = HitUndoButton(clientPt);
         if (over != undoHover_) {
@@ -993,6 +1077,10 @@ void MainWindow::OnMouseLeave() {
 }
 
 void MainWindow::OnKeyDown(WPARAM key, bool ctrl, bool shift) {
+    if (key == 'S' && ctrl) {
+        SaveImmediately();
+        return;
+    }
     if (undoVisible_) {
         if ((key == 'Z' && ctrl) || ((key == VK_RETURN || key == VK_SPACE) && undoFocused_)) {
             UndoRemove();
@@ -1061,38 +1149,53 @@ void MainWindow::ScheduleSave() {
     }
     if (saveDebounceTimer_) {
         if (window_ && !saveWatchTimer_) {
-            saveWatchTimer_ = ::SetTimer(window_, kSaveWatchTimer, 1200, nullptr);
+            saveWatchTimer_ = ::SetTimer(window_, kSaveWatchTimer, 600, nullptr);
         }
         return;
     }
     store_.RequestSave(Store::Serialize(model_));
     // Watch the asynchronous write so a failed save is not silent.
     if (window_ && !saveWatchTimer_) {
-        saveWatchTimer_ = ::SetTimer(window_, kSaveWatchTimer, 1200, nullptr);
+        saveWatchTimer_ = ::SetTimer(window_, kSaveWatchTimer, 600, nullptr);
     }
 }
 
 void MainWindow::ReportSaveResult() {
+    if (store_.ReadOnly()) return;
     if (!store_.LastWriteFailed()) {
         if (saveWatchTimer_) {
             ::KillTimer(window_, kSaveWatchTimer);
             saveWatchTimer_ = 0;
         }
         saveWarned_ = false;
+        if (saveFailed_) {
+            saveFailed_ = false;
+            saveChipHover_ = false;
+            Repaint();
+        }
         return;
+    }
+    // A failed attempt is not a frozen UI: the worker keeps the latest snapshot
+    // and we surface the state with a retry action instead of blocking the UI.
+    if (!saveFailed_) {
+        saveFailed_ = true;
+        Repaint();
     }
     if (saveWarned_) return;
     saveWarned_ = true;
     tray_.ShowBalloon(L"Gyp",
-                      L"数据尚未写入磁盘（可能是磁盘只读或空间不足），程序会自动重试。");
+                      L"\u66f4\u6539\u5c1a\u672a\u4fdd\u5b58\uff08\u78c1\u76d8\u53ea\u8bfb\u6216\u7a7a\u95f4\u4e0d\u8db3\uff09\uff0c\u7a0b\u5e8f\u4f1a\u81ea\u52a8\u91cd\u8bd5\u3002");
 }
 
 void MainWindow::SaveImmediately() {
+    // Ordinary interactions never wait for the disk. This queues the newest
+    // snapshot ahead of the debounce and returns at once.
+    if (store_.ReadOnly()) return;
     if (saveDebounceTimer_ && window_) {
         ::KillTimer(window_, kSaveDebounceTimer);
         saveDebounceTimer_ = 0;
-        saveDirty_ = false;
     }
+    saveDirty_ = false;
     RECT rect{};
     if (window_ && ::GetWindowRect(window_, &rect)) {
         model_.GetSettings().winX = rect.left;
@@ -1100,8 +1203,65 @@ void MainWindow::SaveImmediately() {
         model_.GetSettings().winW = std::max<LONG>(1, rect.right - rect.left);
         model_.GetSettings().winH = std::max<LONG>(1, rect.bottom - rect.top);
     }
-    store_.SaveNow(Store::Serialize(model_));
-    ReportSaveResult();
+    store_.RequestSave(Store::Serialize(model_), true);
+    if (window_ && !saveWatchTimer_) {
+        saveWatchTimer_ = ::SetTimer(window_, kSaveWatchTimer, 600, nullptr);
+    }
+}
+
+bool MainWindow::SaveOnExit() {
+    if (store_.ReadOnly()) return true;
+    if (exitFlushed_) return !saveFailed_;
+    exitFlushed_ = true;
+    if (saveDebounceTimer_ && window_) {
+        ::KillTimer(window_, kSaveDebounceTimer);
+        saveDebounceTimer_ = 0;
+    }
+    saveDirty_ = false;
+    RECT rect{};
+    if (window_ && ::GetWindowRect(window_, &rect)) {
+        model_.GetSettings().winX = rect.left;
+        model_.GetSettings().winY = rect.top;
+        model_.GetSettings().winW = std::max<LONG>(1, rect.right - rect.left);
+        model_.GetSettings().winH = std::max<LONG>(1, rect.bottom - rect.top);
+    }
+    // Bounded best-effort wait: a wedged disk may cost at most the timeout.
+    const bool ok = store_.SaveNow(Store::Serialize(model_),
+                                   std::chrono::milliseconds(800));
+    saveFailed_ = !ok;
+    return ok;
+}
+
+void MainWindow::RetryFailedSave() {
+    if (store_.ReadOnly()) return;
+    SaveImmediately();
+}
+
+bool MainWindow::EnsureWritable() {
+    if (!store_.ReadOnly()) return true;
+    dlg::Info(window_, L"Gyp",
+              L"\u6b64\u6570\u636e\u7531\u66f4\u65b0\u7248\u672c\u7684 Gyp \u4fdd\u5b58\uff0c\u5f53\u524d\u7248\u672c\u53ea\u80fd\u67e5\u770b\u3002\n\u8bf7\u5347\u7ea7\u5230\u65b0\u7248\u672c\u540e\u518d\u4fee\u6539\u3002");
+    return false;
+}
+
+void MainWindow::ClearItemDropHighlight() {
+    sidebar_.SetDropHighlight(-1);
+}
+
+int MainWindow::DropCategoryAt(POINT clientPt, bool* overGrid) const {
+    if (overGrid) *overGrid = false;
+    if (store_.ReadOnly() || !window_) return -1;
+    const int sidebarHit = sidebar_.HitTest(clientPt);
+    if (sidebarHit >= 0) return sidebarHit;
+    RECT client{};
+    if (!::GetClientRect(window_, &client)) return -1;
+    const float x = static_cast<float>(clientPt.x);
+    const float y = static_cast<float>(clientPt.y);
+    if (x >= SidebarWidth() && y >= kTitleHeight * scale_ && x < client.right && y < client.bottom) {
+        if (overGrid) *overGrid = true;
+        return CurrentCategoryIndex();
+    }
+    return -1;
 }
 
 void MainWindow::OnModelChanged() {
@@ -1203,12 +1363,12 @@ void MainWindow::ToggleFromTray() {
 
 void MainWindow::ExitApplication() {
     exiting_ = true;
-    SaveImmediately();
     if (window_) ::DestroyWindow(window_);
 }
 
 // Shortcut editing happens in a modal window (see ui/EditDialogs).
 void MainWindow::BeginRenameItem(int index) {
+    if (!EnsureWritable()) return;
     const Category* category = CurrentCategory();
     if (!category || index < 0 || index >= static_cast<int>(category->items.size())) return;
     const Item item = category->items[static_cast<size_t>(index)];
@@ -1236,12 +1396,14 @@ void MainWindow::BeginRenameItem(int index) {
     if (model_.UpdateItem(categoryId, item.id, updated)) {
         // The icon may have changed; drop both caches so it is re-extracted.
         iconLoader_.Forget(item.id);
+        grid_.InvalidateIcon(item.id);
         grid_.OnModelChanged(CurrentItems());
         Repaint();
     }
 }
 
 void MainWindow::BeginRenameCategory(int index) {
+    if (!EnsureWritable()) return;
     const auto& categories = model_.Categories();
     if (index < 0 || index >= static_cast<int>(categories.size())) return;
     const std::wstring categoryId = categories[static_cast<size_t>(index)].id;
@@ -1251,6 +1413,7 @@ void MainWindow::BeginRenameCategory(int index) {
     model_.RenameCategory(categoryId, name);
 }
 void MainWindow::AddCategory() {
+    if (!EnsureWritable()) return;
     std::wstring name;
     if (!ui::CreateCategoryPanel(window_, DWrite(), theme_, scale_, name)) return;
 
@@ -1266,11 +1429,13 @@ void MainWindow::AddCategory() {
 }
 
 void MainWindow::MoveCategoryTo(int from, int to) {
+    if (store_.ReadOnly()) return;
     model_.MoveCategory(from, to);
     ScheduleSave();  // a reorder is worth persisting on its own
 }
 
 void MainWindow::MoveItemWithinCurrent(int from, int to) {
+    if (store_.ReadOnly()) return;
     const Category* category = CurrentCategory();
     if (!category) return;
     if (model_.MoveItemWithin(category->id, from, to)) {
@@ -1282,6 +1447,7 @@ void MainWindow::MoveItemWithinCurrent(int from, int to) {
 }
 
 void MainWindow::DropItemOnCategory(int itemIndex, int categoryIndex) {
+    if (store_.ReadOnly()) return;
     const Category* category = CurrentCategory();
     const auto& categories = model_.Categories();
     if (!category || categoryIndex < 0 || categoryIndex >= static_cast<int>(categories.size())) return;
@@ -1296,7 +1462,9 @@ void MainWindow::DropItemOnCategory(int itemIndex, int categoryIndex) {
 
 void MainWindow::NotifyItemDragMove(POINT clientPt) {
     const int category = sidebar_.HitTest(clientPt);
-    sidebar_.SetDropHighlight(category >= 0 ? category : -1);
+    // Dropping a tile on its own category is a cancel, not a destination; do not
+    // offer it as a highlighted target.
+    sidebar_.SetDropHighlight(category >= 0 && category != CurrentCategoryIndex() ? category : -1);
 }
 
 bool MainWindow::ItemIsMissing(const Item& item) const {
@@ -1337,6 +1505,7 @@ void MainWindow::LaunchItemAt(int index) {
 }
 
 void MainWindow::DeleteItemAt(int index) {
+    if (!EnsureWritable()) return;
     const Category* category = CurrentCategory();
     if (!category || index < 0 || index >= static_cast<int>(category->items.size())) return;
     const Item item = category->items[static_cast<size_t>(index)];
@@ -1376,6 +1545,7 @@ void MainWindow::CommitUndo() {
 }
 
 void MainWindow::UndoRemove() {
+    if (!EnsureWritable()) return;
     if (!undoVisible_ || undoItem_.id.empty()) return;
     Category* category = model_.FindCategory(undoCategoryId_);
     if (category) {
@@ -1400,6 +1570,7 @@ void MainWindow::RemoveItemArtifacts(const Item& item) {
 }
 
 void MainWindow::DeleteCategoryAt(int index) {
+    if (!EnsureWritable()) return;
     const auto& categories = model_.Categories();
     if (index < 0 || index >= static_cast<int>(categories.size())) return;
     const Category category = categories[static_cast<size_t>(index)];
@@ -1422,6 +1593,7 @@ void MainWindow::EnsureSelectionVisible() {
 }
 
 void MainWindow::AddItemsFromDialog(bool folders) {
+    if (!EnsureWritable()) return;
     ComPtr<IFileOpenDialog> dialog;
     if (FAILED(::CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER,
                                   IID_PPV_ARGS(&dialog))) ||
@@ -1457,6 +1629,7 @@ void MainWindow::AddItemsFromDialog(bool folders) {
 }
 
 void MainWindow::BeginAddFiles(std::vector<std::wstring> paths, const std::wstring& categoryId) {
+    if (store_.ReadOnly()) return;
     if (paths.empty()) return;
     std::wstring target = categoryId;
     if (target.empty()) {
@@ -1492,9 +1665,22 @@ void MainWindow::BeginAddFiles(std::vector<std::wstring> paths, const std::wstri
             if (extension == L".lnk") {
                 item.kind = kKindLink;
                 const std::wstring copy = paths::ItemLinkPath(job.id);
-                if (!CopyFileTo(job.path, copy)) continue;
+                if (!CopyFileTo(job.path, copy)) {
+                    ++raw->skipped;
+                    continue;
+                }
                 LinkInfo info;
-                if (ReadShortcut(copy, info)) item.target = info.target;
+                if (!ReadShortcut(copy, info)) {
+                    // Not a readable Shell link: never commit an entry that cannot
+                    // launch, and never leave its private copy behind.
+                    ::DeleteFileW(copy.c_str());
+                    ++raw->skipped;
+                    continue;
+                }
+                // A valid link may have no filesystem target (for example a store
+                // app or a shell: folder shortcut). Its private copy is then the
+                // identity that both launching and the icon use.
+                item.target = info.target;
                 item.name = DisplayNameOfPath(job.path);
             } else {
                 item.kind = kKindPath;
@@ -1515,6 +1701,14 @@ void MainWindow::BeginAddFiles(std::vector<std::wstring> paths, const std::wstri
 void MainWindow::CommitAddedItems(AddResult* result) {
     std::unique_ptr<AddResult> holder(result);
     if (!result) return;
+    if (store_.ReadOnly()) {
+        // The data became read-only while the copy worker was running: never
+        // leave its private shortcut copies behind.
+        for (const Item& item : result->items) {
+            if (item.IsLink()) ::DeleteFileW(paths::ItemLinkPath(item.id).c_str());
+        }
+        return;
+    }
 
     std::wstring categoryId = result->categoryId;
     if (!model_.FindCategory(categoryId)) {
@@ -1530,25 +1724,36 @@ void MainWindow::CommitAddedItems(AddResult* result) {
     for (auto& item : result->items) {
         Category* category = model_.FindCategory(categoryId);
         if (!category) break;
-        bool duplicate = item.target.empty() ? true : false;
-        if (!duplicate) {
+        const std::wstring linkCopy = paths::ItemLinkPath(item.id);
+        if (item.IsLink() && item.target.empty()) {
+            if (paths::FileExists(linkCopy)) {
+                accepted.push_back(std::move(item));
+                continue;
+            }
+        }
+        bool duplicate = false;
+        if (!item.target.empty()) {
             const int existing = model_.IndexOfTarget(categoryId, item.target);
             if (existing >= 0) {
                 // F-09: no duplicates inside a category, flash the existing entry.
                 grid_.FlashItem(category->items[static_cast<size_t>(existing)].id);
-                ::DeleteFileW(paths::ItemLinkPath(item.id).c_str());
                 duplicate = true;
             }
         }
-        if (duplicate) {
-            if (!item.target.empty()) {
-                // Duplicates still own a reserved id; release the artefact.
-            }
+        if (duplicate || item.target.empty()) {
+            // A skipped or duplicate link still owns a reserved id: release its
+            // private copy so links/ never collects orphaned files.
+            if (item.IsLink()) ::DeleteFileW(linkCopy.c_str());
             continue;
         }
         accepted.push_back(std::move(item));
     }
     if (!accepted.empty()) model_.InsertItems(categoryId, accepted);
+    if (result->skipped > 0 && window_) {
+        dlg::Info(window_, L"Gyp",
+                  L"\u6709 " + std::to_wstring(result->skipped) +
+                      L" \u4e2a\u5feb\u6377\u65b9\u5f0f\u65e0\u6cd5\u8bfb\u53d6\uff0c\u5df2\u8df3\u8fc7\u3002");
+    }
     Repaint();
 }
 
@@ -1613,6 +1818,7 @@ void MainWindow::ShowItemMenu(int index, POINT screenPt) {
         OpenContainingFolder(item.target);
         break;
     case 103: {
+        if (!EnsureWritable()) break;
         const int current = CurrentCategoryIndex();
         for (int i = 0; i < static_cast<int>(category->items.size()); ++i) {
             if (category->items[static_cast<size_t>(i)].id == itemId) {
@@ -1627,6 +1833,7 @@ void MainWindow::ShowItemMenu(int index, POINT screenPt) {
         DeleteItemAt(index);
         break;
     case 105: {
+        if (!EnsureWritable()) break;
         std::vector<std::wstring> names;
         names.reserve(categories.size());
         for (const Category& entry : categories) names.push_back(entry.name);
@@ -1642,6 +1849,7 @@ void MainWindow::ShowItemMenu(int index, POINT screenPt) {
     }
     default:
         if (command >= 200) {
+            if (!EnsureWritable()) break;
             const int targetIndex = static_cast<int>(command) - 200;
             if (targetIndex >= 0 && targetIndex < static_cast<int>(categories.size())) {
                 model_.MoveItemToCategory(categoryId, itemId, categories[static_cast<size_t>(targetIndex)].id, -1);
@@ -1948,7 +2156,7 @@ void MainWindow::ShowTrayMenu() {
 // external drop
 // ---------------------------------------------------------------------------
 
-void MainWindow::OnDropDragOver(POINT screenPt) {
+bool MainWindow::OnDropDragOver(POINT screenPt) {
     POINT clientPt = screenPt;
     ::ScreenToClient(window_, &clientPt);
 
@@ -1959,21 +2167,23 @@ void MainWindow::OnDropDragOver(POINT screenPt) {
     lastDropTick_ = ::GetTickCount64();
     if (!dropWatchTimer_) dropWatchTimer_ = ::SetTimer(window_, kDropWatchTimer, 250, nullptr);
 
-    // Only one receive target at a time: a sidebar row, or the grid zone.
-    const int category = sidebar_.HitTest(clientPt);
-    if (category != externalDropCategory_) {
-        externalDropCategory_ = category;
-        sidebar_.SetDropHighlight(category);
+    // One computation feeds the preview and the OLE drop effect: a sidebar row,
+    // the grid, or nothing at all (title bar, sidebar footer, outside the window).
+    bool overGrid = false;
+    const int category = DropCategoryAt(clientPt, &overGrid);
+    // A sidebar row and the grid are mutually exclusive.
+    const int sidebarCategory = overGrid ? -1 : category;
+    if (sidebarCategory != externalDropCategory_) {
+        externalDropCategory_ = sidebarCategory;
+        sidebar_.SetDropHighlight(sidebarCategory);
     }
-    const bool overGrid = category < 0 &&
-                          static_cast<float>(clientPt.x) >= SidebarWidth() &&
-                          static_cast<float>(clientPt.y) >= kTitleHeight * scale_;
     std::wstring targetName;
     if (overGrid) {
         if (const Category* current = CurrentCategory()) targetName = current->name;
     }
     grid_.SetExternalDropHover(overGrid, targetName);
     Repaint();
+    return overGrid || sidebarCategory >= 0;
 }
 
 void MainWindow::OnDropLeave() {
@@ -1989,19 +2199,22 @@ void MainWindow::OnDropLeave() {
     Repaint();
 }
 
-void MainWindow::OnDropFiles(std::vector<std::wstring> paths, POINT screenPt) {
+bool MainWindow::OnDropFiles(std::vector<std::wstring> paths, POINT screenPt) {
     POINT clientPt = screenPt;
     ::ScreenToClient(window_, &clientPt);
 
-    int categoryIndex = sidebar_.HitTest(clientPt);
-    if (categoryIndex < 0) categoryIndex = CurrentCategoryIndex();
+    bool overGrid = false;
+    const int categoryIndex = DropCategoryAt(clientPt, &overGrid);
 
     OnDropLeave();
-    const auto& categories = model_.Categories();
-    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(categories.size())) return;
-    if (paths.empty()) return;
+    if (paths.empty()) return false;
+    if (categoryIndex < 0 || categoryIndex >= static_cast<int>(model_.Categories().size())) {
+        return false;
+    }
+    if (!EnsureWritable()) return false;
 
-    BeginAddFiles(std::move(paths), categories[static_cast<size_t>(categoryIndex)].id);
+    BeginAddFiles(std::move(paths), model_.Categories()[static_cast<size_t>(categoryIndex)].id);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -2124,7 +2337,18 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_CAPTURECHANGED:
-        if (reinterpret_cast<HWND>(lParam) != window_) resizingSidebar_ = false;
+        // Capture went to somebody else (Alt+Tab, a popup, the shell): finish every
+        // in-flight press/drag so no floating card, placeholder, sidebar highlight
+        // or pressed state survives. Normal mouse-up paths clear their own state
+        // before calling ReleaseCapture, so they arrive here with nothing to do.
+        if (reinterpret_cast<HWND>(lParam) != window_) {
+            resizingSidebar_ = false;
+            titleButtonPressed_ = 0;
+            sidebar_.CancelDrag();
+            grid_.CancelDrag();
+            ClearItemDropHighlight();
+            Repaint();
+        }
         return 0;
     case WM_SETCURSOR: {
         if (LOWORD(lParam) == HTCLIENT && window_) {
@@ -2234,6 +2458,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
             // unhandled and the next click would be read as the tail of that drag.
             sidebar_.CancelDrag();
             grid_.CancelDrag();
+            ClearItemDropHighlight();
         } else {
             // Coming back to Gyp raises any edit panel that was left open.
             ui::BringEditPanelToFront();
@@ -2302,7 +2527,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         }
         break;
     case WM_ENDSESSION:
-        if (wParam) SaveImmediately();
+        if (wParam) SaveOnExit();
         return 0;
     case WM_DESTROY: {
         aliveFlag_->store(false);
@@ -2312,7 +2537,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
         ::RevokeDragDrop(window_);
         dropTarget_.Reset();
         tray_.Remove();
-        SaveImmediately();
+        SaveOnExit();
         store_.Shutdown();
         ::PostQuitMessage(0);
         return 0;

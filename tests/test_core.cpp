@@ -6,7 +6,10 @@
 
 #include <windows.h>
 
+#include <chrono>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 namespace {
@@ -410,6 +413,170 @@ void TestBatchInsert() {
     CHECK(model.Categories()[0].items.size() == 1000);
 }
 
+void WriteText(const std::wstring& path, const std::string& text) {
+    HANDLE h = ::CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    DWORD written = 0;
+    ::WriteFile(h, text.data(), static_cast<DWORD>(text.size()), &written, nullptr);
+    ::CloseHandle(h);
+}
+
+std::string ReadText(const std::wstring& path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+}
+
+void TestVersionValidationAndBackup() {
+    std::printf("Store: invalid or newer version, backup recovery\n");
+    const std::wstring dir = TempRoot() + L"\\versions";
+    ClearDir(dir);
+    ::CreateDirectoryW(dir.c_str(), nullptr);
+    ::SetEnvironmentVariableW(L"GYP_DATA_DIR", dir.c_str());
+    const std::wstring main = tb::paths::JsonPath();
+    const std::wstring bak = main + L".bak";
+
+    tb::Model good;
+    good.EnsureDefaultCategory();
+    good.RenameCategory(good.Categories()[0].id, L"GOOD");
+    const std::string goodJson = tb::Store::Serialize(good);
+    {
+        tb::Store store;
+        CHECK(store.SaveNow(goodJson));
+        CHECK(store.SaveNow(goodJson));
+    }
+    CHECK(tb::paths::FileExists(bak));
+
+    // A string version is a corrupt main file: the valid backup must win.
+    WriteText(main, "{\"version\":\"1\",\"settings\":{},\"categories\":[{\"id\":\"c1\",\"name\":\"BAD\",\"items\":[]}]}");
+    {
+        tb::Model loaded;
+        tb::LoadReport report;
+        tb::Store store;
+        CHECK(store.Load(loaded, report));
+        CHECK(report.usedBackup);
+        CHECK(!report.tooNew);
+        CHECK(loaded.Categories().size() == 1);
+        CHECK(loaded.Categories()[0].name == L"GOOD");
+    }
+
+    // Main and backup both invalid: start empty, never throw.
+    WriteText(main, "{\"version\":null,\"categories\":{}}");
+    WriteText(bak, "{\"version\":[],\"categories\":[]}");
+    {
+        tb::Model loaded;
+        tb::LoadReport report;
+        tb::Store store;
+        CHECK(!store.Load(loaded, report));
+        CHECK(report.corrupt);
+        CHECK(loaded.Categories().size() == 1);
+    }
+    ClearDir(dir);
+    WriteText(main, goodJson);
+
+    // A future integer version stays read-only and keeps its content visible.
+    const std::string future = "{\"version\":99,\"settings\":{},\"categories\":[{\"id\":\"c1\",\"name\":\"FUTURE\",\"items\":[{\"id\":\"i1\",\"name\":\"One\",\"kind\":\"link\",\"target\":\"C:\\\\x.exe\"}]}]}";
+    WriteText(main, future);
+    {
+        tb::Model loaded;
+        tb::LoadReport report;
+        tb::Store store;
+        CHECK(store.Load(loaded, report));
+        CHECK(report.tooNew);
+        CHECK(!report.usedBackup);
+        CHECK(store.ReadOnly());
+        CHECK(loaded.Categories().size() == 1);
+        CHECK(loaded.Categories()[0].name == L"FUTURE");
+        CHECK(loaded.Categories()[0].items.size() == 1);
+        // Even a direct save request must not touch the future file.
+        (void)store.SaveNow("{\"version\":1}");
+        CHECK(ReadText(main) == future);
+    }
+
+    // A correct ordinary main file is fine even when a stale backup exists.
+    WriteText(bak, "not json");
+    WriteText(main, "{\"version\":1,\"settings\":{},\"categories\":[{\"id\":\"c1\",\"name\":\"OK\",\"items\":[]}]}");
+    {
+        tb::Model loaded;
+        tb::LoadReport report;
+        tb::Store store;
+        CHECK(store.Load(loaded, report));
+        CHECK(report.loaded);
+        CHECK(!report.usedBackup);
+        CHECK(!report.tooNew);
+        CHECK(!store.ReadOnly());
+        CHECK(loaded.Categories()[0].name == L"OK");
+    }
+    ClearDir(dir);
+    ::SetEnvironmentVariableW(L"GYP_DATA_DIR", nullptr);
+}
+
+void TestSaveFailureIsBoundedAndRecovers() {
+    std::printf("Store: failed writes do not block and keep the newest snapshot\n");
+    const std::wstring dir = TempRoot() + L"\\savefail";
+    ClearDir(dir);
+    ::CreateDirectoryW(dir.c_str(), nullptr);
+    ::SetEnvironmentVariableW(L"GYP_DATA_DIR", dir.c_str());
+    const std::wstring blocker = tb::paths::JsonPath() + L".tmp";
+    CHECK(::CreateDirectoryW(blocker.c_str(), nullptr) != FALSE);
+    // Earlier tests share this process-wide data directory.
+    ::DeleteFileW(tb::paths::JsonPath().c_str());
+    ::DeleteFileW((tb::paths::JsonPath() + L".bak").c_str());
+
+    auto jsonWith = [](const char* name) {
+        return std::string("{\"version\":1,\"settings\":{},\"categories\":[{\"id\":\"c1\",\"name\":\"") +
+               name + "\",\"items\":[]}]}";
+    };
+    {
+        tb::Store store;
+        const std::uint64_t first = store.RequestSave(jsonWith("FIRST"));
+        CHECK(store.WaitForAttempt(first, std::chrono::milliseconds(1500)));
+        CHECK(store.LastWriteFailed());
+        CHECK(store.Pending());
+
+        // SaveNow must finish after the attempt, not wait for a successful write.
+        const auto t0 = std::chrono::steady_clock::now();
+        const bool ok = store.SaveNow(jsonWith("SECOND"), std::chrono::milliseconds(400));
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t0).count();
+        CHECK(!ok);
+        CHECK(ms < 900);
+        CHECK(store.LastWriteFailed());
+
+        // A newer snapshot replaces the failed one; nothing is written yet.
+        const std::uint64_t latest = store.RequestSave(jsonWith("LATEST"));
+        CHECK(store.WaitForAttempt(latest, std::chrono::milliseconds(800)));
+        CHECK(store.LastWriteFailed());
+        CHECK(!tb::paths::FileExists(tb::paths::JsonPath()));
+
+        // Heal the disk, retry: the newest snapshot must land.
+        CHECK(::RemoveDirectoryW(blocker.c_str()) != FALSE);
+        store.RetryFailed();
+        bool saved = false;
+        for (int i = 0; i < 60 && !saved; ++i) {
+            ::Sleep(25);
+            saved = !store.LastWriteFailed() && !store.Pending();
+        }
+        CHECK(saved);
+        const std::string written = ReadText(tb::paths::JsonPath());
+        CHECK(written.find("LATEST") != std::string::npos);
+        CHECK(written.find("FIRST") == std::string::npos);
+        CHECK(written.find("SECOND") == std::string::npos);
+
+        // Failing again, then closing, must still be bounded.
+        CHECK(::CreateDirectoryW(blocker.c_str(), nullptr) != FALSE);
+        const std::uint64_t again = store.RequestSave(jsonWith("AGAIN"));
+        CHECK(store.WaitForAttempt(again, std::chrono::milliseconds(1000)));
+        const auto t1 = std::chrono::steady_clock::now();
+        store.Shutdown();
+        const auto closeMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now() - t1).count();
+        CHECK(closeMs < 1200);
+    }
+    ClearDir(dir);
+    ::SetEnvironmentVariableW(L"GYP_DATA_DIR", nullptr);
+}
+
 } // namespace
 
 int main() {
@@ -424,6 +591,8 @@ int main() {
     TestBackupSurvivesRecovery();
     TestContinuousEditsReachDisk();
     TestBatchInsert();
+    TestVersionValidationAndBackup();
+    TestSaveFailureIsBoundedAndRecovers();
     std::printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

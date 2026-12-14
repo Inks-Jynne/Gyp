@@ -695,20 +695,13 @@ void ShowIconMenu(Panel& p, HWND hwnd) {
 
     if (choice == 1) {
         const std::wstring picked = PickIconPath(hwnd);
-        for (Field& f : p.fields) {
-            if (f.browse != 3) continue;
-            if (!picked.empty() && f.edit) {
-                ::SetWindowTextW(f.edit, picked.c_str());
-                p.iconPath = picked;
-            }
-        }
+        if (picked.empty()) return;
+        // The icon override is held by the panel itself (there is no form field
+        // for it), so write it here and refresh the preview immediately.
+        p.iconPath = picked;
         RefreshIcon(p);
         ::InvalidateRect(hwnd, nullptr, TRUE);
     } else if (choice == 2) {
-        for (Field& f : p.fields) {
-            if (f.browse != 3) continue;
-            if (f.edit) ::SetWindowTextW(f.edit, L"");
-        }
         p.iconPath.clear();
         RefreshIcon(p);
         ::InvalidateRect(hwnd, nullptr, TRUE);
@@ -725,19 +718,72 @@ void ToggleAdvanced(Panel& p) {
     ::InvalidateRect(p.hwnd, nullptr, TRUE);
 }
 
+// Mouse, Enter and Space all route through here, so a focused control always
+// performs its own action (Enter on 取消 cancels, Enter on 保存 validates first).
+void ActivateControl(Panel& p, int id, HWND hwnd) {
+    if (id == kOkId) {
+        if (p.requireText && !p.fields.empty() && p.fields[0].edit) {
+            wchar_t buffer[256] = {};
+            ::GetWindowTextW(p.fields[0].edit, buffer, 256);
+            std::wstring value = buffer;
+            while (!value.empty() && (value.back() == L' ' || value.back() == L'\t')) value.pop_back();
+            if (value.empty()) {
+                // Stay open, keep the focus in the field and say what is missing.
+                p.error = L"\u8bf7\u8f93\u5165\u5206\u7c7b\u540d\u79f0";
+                p.hint.clear();
+                const Layout fresh = BuildLayout(p);
+                ::SetWindowPos(hwnd, nullptr, 0, 0,
+                               static_cast<int>(std::lround(p.width * p.scale)),
+                               static_cast<int>(std::lround(fresh.height * p.scale)),
+                               SWP_NOMOVE | SWP_NOZORDER);
+                PlaceEdits(p);
+                ::InvalidateRect(hwnd, nullptr, TRUE);
+                ::SetFocus(p.fields[0].edit);
+                return;
+            }
+        }
+        p.accepted = true;
+        p.done = true;
+        return;
+    }
+    if (id == kCancelId) {
+        p.done = true;
+        return;
+    }
+    if (id == kToggleId) {
+        ToggleAdvanced(p);
+        return;
+    }
+    if (id == kCheckId) {
+        p.checkboxValue = !p.checkboxValue;
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+    if (id >= 100 && id < 100 + static_cast<int>(p.fields.size())) {
+        PickIntoField(p, static_cast<size_t>(id - 100), hwnd);
+        ::InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+}
+
 LRESULT CALLBACK EditProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR) {
     if (message == WM_KEYDOWN) {
+        Panel& p = g_panel;
         if (wParam == VK_RETURN) {
-            g_panel.accepted = true;
-            g_panel.done = true;
+            // Enter in a text field is the default action (保存 / 创建), including
+            // the required-name validation. IME composition consumes Enter before
+            // this point, so the committed text is what gets validated.
+            for (size_t i = 0; i < p.fields.size(); ++i) {
+                if (p.fields[i].edit == hwnd) p.keyPos = static_cast<int>(i);
+            }
+            ActivateControl(p, kOkId, p.hwnd);
             return 0;
         }
         if (wParam == VK_ESCAPE) {
-            g_panel.done = true;
+            p.done = true;
             return 0;
         }
         if (wParam == VK_TAB) {
-            Panel& p = g_panel;
             // Start from the edit that owns the focus, then follow the shared order.
             for (size_t i = 0; i < p.fields.size(); ++i) {
                 if (p.fields[i].edit == hwnd) p.keyPos = static_cast<int>(i);
@@ -803,36 +849,15 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
         const Layout layout = BuildLayout(p);
         const POINT pt{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
         if (Inside(layout.ok, pt)) {
-            if (p.requireText && !p.fields.empty() && p.fields[0].edit) {
-                wchar_t buffer[256] = {};
-                ::GetWindowTextW(p.fields[0].edit, buffer, 256);
-                std::wstring value = buffer;
-                while (!value.empty() && (value.back() == L' ' || value.back() == L'\t')) value.pop_back();
-                if (value.empty()) {
-                    // Stay open and explain what is missing.
-                    p.error = L"\u8bf7\u8f93\u5165\u5206\u7c7b\u540d\u79f0";
-                    p.hint.clear();  // the error replaces the hint line
-                    const Layout fresh = BuildLayout(p);
-                    ::SetWindowPos(hwnd, nullptr, 0, 0,
-                                   static_cast<int>(std::lround(p.width * p.scale)),
-                                   static_cast<int>(std::lround(fresh.height * p.scale)),
-                                   SWP_NOMOVE | SWP_NOZORDER);
-                    PlaceEdits(p);
-                    ::InvalidateRect(hwnd, nullptr, TRUE);
-                    ::SetFocus(p.fields[0].edit);
-                    return 0;
-                }
-            }
-            p.accepted = true;
-            p.done = true;
+            ActivateControl(p, kOkId, hwnd);
             return 0;
         }
         if (Inside(layout.cancel, pt)) {
-            p.done = true;
+            ActivateControl(p, kCancelId, hwnd);
             return 0;
         }
         if (p.toggleAdvanced && Inside(layout.toggle, pt)) {
-            ToggleAdvanced(p);
+            ActivateControl(p, kToggleId, hwnd);
             return 0;
         }
         if (p.showIcon && Inside(layout.icon, pt)) {
@@ -841,8 +866,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
         }
         if (!p.checkboxLabel.empty() && (!p.toggleAdvanced || p.advancedOpen) &&
             Inside(layout.checkbox, pt)) {
-            p.checkboxValue = !p.checkboxValue;
-            ::InvalidateRect(hwnd, nullptr, FALSE);
+            ActivateControl(p, kCheckId, hwnd);
             return 0;
         }
         for (const Row& row : layout.rows) {
@@ -864,60 +888,16 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
             return 0;
         }
         if (wParam == VK_SPACE || wParam == VK_RETURN) {
-            const Layout layout = BuildLayout(p);
-            if (p.keyPos == kOkId || wParam == VK_RETURN) {
-                if (p.requireText && !p.fields.empty() && p.fields[0].edit) {
-                    wchar_t buffer[256] = {};
-                    ::GetWindowTextW(p.fields[0].edit, buffer, 256);
-                    std::wstring value = buffer;
-                    while (!value.empty() &&
-                           (value.back() == L' ' || value.back() == L'\t')) {
-                        value.pop_back();
-                    }
-                    if (value.empty()) {
-                        p.error = L"\u8bf7\u8f93\u5165\u5206\u7c7b\u540d\u79f0";
-                        p.hint.clear();
-                        const Layout fresh = BuildLayout(p);
-                        ::SetWindowPos(hwnd, nullptr, 0, 0,
-                                       static_cast<int>(std::lround(p.width * p.scale)),
-                                       static_cast<int>(std::lround(fresh.height * p.scale)),
-                                       SWP_NOMOVE | SWP_NOZORDER);
-                        PlaceEdits(p);
-                        ::SetFocus(p.fields[0].edit);
-                        ::InvalidateRect(hwnd, nullptr, TRUE);
-                        return 0;
-                    }
-                }
-                p.accepted = true;
-                p.done = true;
-                return 0;
+            // Activate exactly the focused control. Enter in a text field (or on
+            // 保存 / 确定) is the default action; Enter on 取消 cancels and Enter
+            // on another control does what that control does.
+            int id = p.keyPos;
+            if (wParam == VK_RETURN && (id < 0 || id == kIconId)) id = kOkId;
+            if (id < kOkId && id >= 0) id = kOkId;  // focus is in a text field
+            if (id == kOkId || id == kCancelId || id == kToggleId || id == kCheckId ||
+                (id >= 100 && id < 100 + static_cast<int>(p.fields.size()))) {
+                ActivateControl(p, id, hwnd);
             }
-            if (p.keyPos == kCancelId) {
-                p.done = true;
-                return 0;
-            }
-            if (p.keyPos == kToggleId) {
-                p.advancedOpen = !p.advancedOpen;
-                const Layout fresh = BuildLayout(p);
-                ::SetWindowPos(hwnd, nullptr, 0, 0,
-                               static_cast<int>(std::lround(p.width * p.scale)),
-                               static_cast<int>(std::lround(fresh.height * p.scale)),
-                               SWP_NOMOVE | SWP_NOZORDER);
-                PlaceEdits(p);
-                ::InvalidateRect(hwnd, nullptr, TRUE);
-                return 0;
-            }
-            if (p.keyPos == kCheckId) {
-                p.checkboxValue = !p.checkboxValue;
-                ::InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            if (p.keyPos >= 100 && p.keyPos < 100 + static_cast<int>(p.fields.size())) {
-                PickIntoField(p, static_cast<size_t>(p.keyPos - 100), hwnd);
-                ::InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            (void)layout;
             return 0;
         }
         break;

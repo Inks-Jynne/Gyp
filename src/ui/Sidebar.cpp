@@ -911,20 +911,26 @@ bool Sidebar::OnLeftButtonDown(POINT clientPt) {
 
 bool Sidebar::OnLeftButtonUp(POINT clientPt) {
     if (!pressing_) return false;
-    ReleaseCapture();
     const int hit = HitTest(clientPt);
     const int pressed = pressedIndex_;
     const bool wasDragging = dragging_;
     const int dragIndex = dragIndex_;
     const int insertIndex = insertIndex_;
 
+    // Finish our own press/drag state before releasing capture: ReleaseCapture
+    // sends WM_CAPTURECHANGED synchronously and that handler cancels in-flight
+    // drags. The commit below must not be mistaken for an interrupted drag.
+    pressing_ = false;
+    pressedIndex_ = kHitNone;
+    dragging_ = false;
+    dragIndex_ = kHitNone;
+    insertIndex_ = 0;
+    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
+
     if (wasDragging && dragIndex >= 0) {
         // Commit at once: the order is what the preview showed and the selection
         // follows by category id, so a click arriving milliseconds later already
         // sees the final list. Everything below is purely visual.
-        pressing_ = false;
-        pressedIndex_ = kHitNone;
-        dragging_ = false;
 
         // Remember where every row is drawn right now, so none of them snaps when
         // the model changes: each one glides from its old place to its new one.
@@ -1025,12 +1031,12 @@ void Sidebar::CancelDrag() {
     if (!pressing_ && !dragging_ && !dragSettling_) return;
     dragSettling_ = false;
     dragShadow_ = 1.0f;
-    if (::GetCapture() == owner_->Handle()) ReleaseCapture();
     pressing_ = false;
     pressedIndex_ = kHitNone;
     dragging_ = false;
     dragIndex_ = kHitNone;
     rowShift_.clear();
+    if (::GetCapture() == owner_->Handle()) ::ReleaseCapture();
     if (owner_) owner_->Repaint();
 }
 

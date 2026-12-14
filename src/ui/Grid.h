@@ -28,6 +28,9 @@ public:
     void QueueIconWarmup(const std::vector<Item>& items);
     void SnapToLayout(const std::vector<Item>& items);
     void OnCategoryChanged();
+    // Seeds the category id at startup so the first switch away remembers the
+    // initial category's scroll position.
+    void SyncCategoryId();
     void OnScaleChanged();
 
     void Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std::vector<Item>& items);
@@ -47,6 +50,8 @@ public:
     // External file drag: a borderless rounded receive zone plus a hint pill.
     void SetExternalDropHover(bool hover, const std::wstring& categoryName);
     void FlashItem(const std::wstring& itemId);
+    // Drops the D2D bitmap for one item so the next paint asks for fresh pixels.
+    void InvalidateIcon(const std::wstring& itemId);
     void EnsureSelectionVisible(const std::vector<Item>& items);
     int SelectedIndex() const { return selected_; }
     void SetSelectedIndex(int index) { selected_ = index; }

@@ -157,12 +157,20 @@ void Run(std::wstring url, std::wstring fileName) {
 
     long long received = 0;
     bool writeOk = true;
+    bool readOk = true;
     for (;;) {
         DWORD available = 0;
-        if (!::WinHttpQueryDataAvailable(request, &available) || available == 0) break;
+        if (!::WinHttpQueryDataAvailable(request, &available)) {
+            readOk = false;
+            break;
+        }
+        if (available == 0) break;
         std::string chunk(available, 0);
         DWORD read = 0;
-        if (!::WinHttpReadData(request, chunk.data(), available, &read) || read == 0) break;
+        if (!::WinHttpReadData(request, chunk.data(), available, &read) || read == 0) {
+            readOk = false;
+            break;
+        }
         DWORD written = 0;
         if (!::WriteFile(file, chunk.data(), read, &written, nullptr) || written != read) {
             writeOk = false;
@@ -177,7 +185,15 @@ void Run(std::wstring url, std::wstring fileName) {
     ::WinHttpCloseHandle(session);
 
     if (!writeOk) {
+        ::DeleteFileW(target.c_str());
         Finish(false, L"\u5199\u5165\u6587\u4ef6\u5931\u8d25");
+        return;
+    }
+    // A dropped connection is not EOF: a short body must never be handed to the
+    // unpacker as a finished archive.
+    if (!readOk || received <= 0 || (total > 0 && received != total)) {
+        ::DeleteFileW(target.c_str());
+        Finish(false, L"\u4e0b\u8f7d\u4e0d\u5b8c\u6574\uff0c\u8bf7\u91cd\u8bd5");
         return;
     }
     {

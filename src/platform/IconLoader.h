@@ -56,6 +56,7 @@ private:
     struct Job {
         Request request;
         std::wstring key;
+        std::uint64_t version = 0;
     };
 
     void WorkerLoop();
@@ -71,8 +72,11 @@ private:
     bool quit_ = false;
 
     std::unordered_map<std::wstring, std::shared_ptr<const IconPixels>> cache_;
-    std::unordered_set<std::wstring> inflight_;
+    // key -> version of the extraction that currently owns the key. Forget()
+    // erases it, so a decoder that finishes late can never re-install old pixels.
+    std::unordered_map<std::wstring, std::uint64_t> inflight_;
     std::unordered_set<std::wstring> failed_;
+    std::uint64_t versionCounter_ = 0;
 };
 
 } // namespace tb

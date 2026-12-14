@@ -187,12 +187,16 @@ int Model::InsertItems(const std::wstring& categoryId, const std::vector<Item>& 
     int added = 0;
     for (const Item& source : items) {
         Item item = source;
-        if (item.target.empty()) continue;
+        // A .lnk may have no filesystem target (store apps, shell links); its
+        // persisted private copy is the identity. Only path entries need a target.
+        if (item.target.empty() && item.kind != kKindLink) continue;
         bool duplicate = false;
-        for (const auto& existing : c->items) {
-            if (SameTarget(existing.target, item.target)) {
-                duplicate = true;
-                break;
+        if (!item.target.empty()) {
+            for (const auto& existing : c->items) {
+                if (SameTarget(existing.target, item.target)) {
+                    duplicate = true;
+                    break;
+                }
             }
         }
         if (duplicate) continue;
@@ -206,6 +210,7 @@ int Model::InsertItems(const std::wstring& categoryId, const std::vector<Item>& 
 }
 
 int Model::IndexOfTarget(const std::wstring& categoryId, const std::wstring& target) const {
+    if (target.empty()) return -1;
     for (const auto& c : categories_) {
         if (c.id != categoryId) continue;
         for (size_t i = 0; i < c.items.size(); ++i)

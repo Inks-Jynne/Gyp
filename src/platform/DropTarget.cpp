@@ -59,14 +59,14 @@ IFACEMETHODIMP DropTarget::DragEnter(IDataObject* dataObject, DWORD, POINTL pt, 
         FORMATETC format{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
         accepts_ = dataObject->QueryGetData(&format) == S_OK;
     }
-    if (effect) *effect = accepts_ ? DROPEFFECT_LINK : DROPEFFECT_NONE;
-    if (accepts_ && host_) host_->OnDropDragOver(POINT{pt.x, pt.y});
+    const bool target = accepts_ && host_ && host_->OnDropDragOver(POINT{pt.x, pt.y});
+    if (effect) *effect = target ? DROPEFFECT_LINK : DROPEFFECT_NONE;
     return S_OK;
 }
 
 IFACEMETHODIMP DropTarget::DragOver(DWORD, POINTL pt, DWORD* effect) {
-    if (effect) *effect = accepts_ ? DROPEFFECT_LINK : DROPEFFECT_NONE;
-    if (accepts_ && host_) host_->OnDropDragOver(POINT{pt.x, pt.y});
+    const bool target = accepts_ && host_ && host_->OnDropDragOver(POINT{pt.x, pt.y});
+    if (effect) *effect = target ? DROPEFFECT_LINK : DROPEFFECT_NONE;
     return S_OK;
 }
 
@@ -77,12 +77,15 @@ IFACEMETHODIMP DropTarget::DragLeave() {
 }
 
 IFACEMETHODIMP DropTarget::Drop(IDataObject* dataObject, DWORD, POINTL pt, DWORD* effect) {
-    if (effect) *effect = DROPEFFECT_LINK;
     const bool accepted = accepts_;
     accepts_ = false;
     if (!host_) return S_OK;
+    // Same target computation as the hover feedback: a point without a visible
+    // receive target never accepts the drop.
+    const bool target = accepted && host_->OnDropDragOver(POINT{pt.x, pt.y});
+    if (effect) *effect = target ? DROPEFFECT_LINK : DROPEFFECT_NONE;
     host_->OnDropLeave();
-    if (!accepted) return S_OK;
+    if (!target) return S_OK;
     std::vector<std::wstring> paths = ReadFileList(dataObject);
     if (!paths.empty()) host_->OnDropFiles(std::move(paths), POINT{pt.x, pt.y});
     return S_OK;

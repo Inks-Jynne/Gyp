@@ -237,7 +237,6 @@ std::shared_ptr<IconPixels> ExtractIcon(const IconLoader::Request& request) {
             }
         }
         if (custom) {
-            SavePngToDisk(wic.Get(), cachePath, *custom);
             return custom;
         }
     }
@@ -255,7 +254,6 @@ std::shared_ptr<IconPixels> ExtractIcon(const IconLoader::Request& request) {
 
     auto pixels = PixelsFromHBITMAP(wic.Get(), bitmap);
     ::DeleteObject(bitmap);
-    if (pixels) SavePngToDisk(wic.Get(), cachePath, *pixels);
     return pixels;
 }
 
@@ -309,8 +307,9 @@ std::shared_ptr<const IconPixels> IconLoader::Lookup(const Request& request) {
         auto it = cache_.find(key);
         if (it != cache_.end()) return it->second;
         if (failed_.count(key) || inflight_.count(key)) return nullptr;
-        inflight_.insert(key);
-        queue_.push_back(Job{request, key});
+        const std::uint64_t version = ++versionCounter_;
+        inflight_[key] = version;
+        queue_.push_back(Job{request, key, version});
     }
     cv_.notify_one();
     return nullptr;
@@ -330,7 +329,7 @@ void IconLoader::Forget(const std::wstring& itemId) {
             it = (it->rfind(prefix, 0) == 0) ? failed_.erase(it) : std::next(it);
         }
         for (auto it = inflight_.begin(); it != inflight_.end();) {
-            it = (it->rfind(prefix, 0) == 0) ? inflight_.erase(it) : std::next(it);
+            it = (it->first.rfind(prefix, 0) == 0) ? inflight_.erase(it) : std::next(it);
         }
         for (int bucket : kBuckets) {
             const std::wstring path = paths::IconCachePath(itemId, bucket);
@@ -368,15 +367,41 @@ void IconLoader::WorkerLoop() {
             pixels = nullptr;
         }
 
+        // The request may have been forgotten while it decoded (item removed or
+        // its icon edited). In that case the result is stale: drop it without
+        // touching the memory or disk cache the newer request will use.
+        bool current = false;
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            inflight_.erase(job.key);
-            if (pixels) {
-                cache_[job.key] = std::move(pixels);
-            } else {
-                // Same item is not retried for the rest of this session.
-                failed_.insert(job.key);
+            auto it = inflight_.find(job.key);
+            current = it != inflight_.end() && it->second == job.version;
+        }
+        if (!current) continue;
+        const std::wstring cachePath = paths::IconCachePath(job.request.itemId, job.request.px);
+        if (pixels) {
+            ComPtr<IWICImagingFactory> wic = CreateWicFactory();
+            if (wic) SavePngToDisk(wic.Get(), cachePath, *pixels);
+        }
+        bool installed = false;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            auto it = inflight_.find(job.key);
+            if (it != inflight_.end() && it->second == job.version) {
+                inflight_.erase(it);
+                if (pixels) {
+                    cache_[job.key] = std::move(pixels);
+                } else {
+                    // Same item is not retried for the rest of this session.
+                    failed_.insert(job.key);
+                }
+                installed = true;
             }
+        }
+        if (!installed) {
+            // Invalidated while the PNG was encoding: never leave stale bytes in
+            // the disk cache. (A newer request will write its own copy.)
+            ::DeleteFileW(cachePath.c_str());
+            continue;
         }
         if (notifyWindow_) ::PostMessageW(notifyWindow_, readyMessage_, 0, 0);
     }

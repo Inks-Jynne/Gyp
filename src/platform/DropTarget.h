@@ -11,9 +11,11 @@ class DropHost {
 public:
     virtual ~DropHost() = default;
     // Called for DragEnter and every DragOver; screenPt is in screen pixels.
-    virtual void OnDropDragOver(POINT screenPt) = 0;
+    // Returns true when the point is over a receive target.
+    virtual bool OnDropDragOver(POINT screenPt) = 0;
     virtual void OnDropLeave() = 0;
-    virtual void OnDropFiles(std::vector<std::wstring> paths, POINT screenPt) = 0;
+    // Returns true when the drop was accepted by a target.
+    virtual bool OnDropFiles(std::vector<std::wstring> paths, POINT screenPt) = 0;
 };
 
 // IDropTarget that accepts CF_HDROP from Explorer (7.5).

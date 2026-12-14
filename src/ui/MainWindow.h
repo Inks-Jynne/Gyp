@@ -69,12 +69,16 @@ public:
     void MoveItemWithinCurrent(int from, int to);
     void DropItemOnCategory(int itemIndex, int categoryIndex);
     void NotifyItemDragMove(POINT clientPt);
+    void ClearItemDropHighlight();
     void RequestAnimationFrame();
     void AddCategory();
     void DeleteItemAt(int index);
     void UndoRemove();
     void CommitUndo();
     void PaintUndoBar(ID2D1RenderTarget* target);
+    void PaintSaveChip(ID2D1RenderTarget* target);
+    D2D1_RECT_F SaveChipRect() const;
+    bool HitSaveChip(POINT clientPt) const;
     D2D1_RECT_F UndoBarRect() const;
     D2D1_RECT_F UndoButtonRect() const;
     bool HitUndoButton(POINT clientPt) const;
@@ -82,9 +86,9 @@ public:
     void DeleteCategoryAt(int index);
 
     // ---- DropHost -------------------------------------------------------
-    void OnDropDragOver(POINT screenPt) override;
+    bool OnDropDragOver(POINT screenPt) override;
     void OnDropLeave() override;
-    void OnDropFiles(std::vector<std::wstring> paths, POINT screenPt) override;
+    bool OnDropFiles(std::vector<std::wstring> paths, POINT screenPt) override;
 
     // ---- shell behaviour ------------------------------------------------
     void ShowFromTray();
@@ -96,6 +100,7 @@ private:
     struct AddResult {
         std::vector<Item> items;
         std::wstring categoryId;
+        int skipped = 0;
     };
 
     static LRESULT CALLBACK WindowProcedure(HWND window, UINT message, WPARAM wParam, LPARAM lParam);
@@ -134,6 +139,10 @@ private:
     void ScheduleSave();
     void ReportSaveResult();
     void SaveImmediately();
+    bool SaveOnExit();
+    void RetryFailedSave();
+    bool EnsureWritable();
+    int DropCategoryAt(POINT clientPt, bool* overGrid) const;
     void OnModelChanged();
     void AddItemsFromDialog(bool folders);
     void BeginAddFiles(std::vector<std::wstring> paths, const std::wstring& categoryId);
@@ -209,6 +218,9 @@ private:
     ULONGLONG undoExpiresAt_ = 0;
     UINT_PTR saveWatchTimer_ = 0;
     bool saveWarned_ = false;
+    bool saveFailed_ = false;
+    bool saveChipHover_ = false;
+    bool exitFlushed_ = false;
     bool resizingSidebar_ = false;
     int resizeStartX_ = 0;
     float resizeStartWidth_ = 0.0f;

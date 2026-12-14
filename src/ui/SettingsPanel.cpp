@@ -634,7 +634,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
                 return 0;
             }
         }
-        if (wParam == VK_RETURN) {
+        if (wParam == VK_RETURN && (p.focused == kOpacityField || p.focused == kNone)) {
             CommitOpacity(p);
             p.accepted = true;
             p.done = true;
@@ -663,7 +663,7 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
             ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
-        if (wParam == VK_SPACE) {
+        if (wParam == VK_SPACE || wParam == VK_RETURN) {
             switch (p.focused) {
             case kThemeSystem: p.values.themeMode = 0; break;
             case kThemeLight: p.values.themeMode = 1; break;
