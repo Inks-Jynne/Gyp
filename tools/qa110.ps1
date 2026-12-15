@@ -689,5 +689,24 @@ if ($Scenario -eq "themes") {
   }
 }
 
+if ($Scenario -eq "updateshot") {
+  $dir = Write-Fixture "updateshot" @{ themeMode = 1; style = 0; itemCount = 24; tier = "standard" }
+  $h = Launch $dir; $procId = [uint32]$script:proc.Id
+  $panel = Open-Settings $h $procId
+  Check ($panel -ne [IntPtr]::Zero) "update-shot: settings opens"
+  # 15 Tabs enter the segmented control; one more Tab lands on 检查更新.
+  for ($k = 0; $k -lt 16; $k++) { Send-Key $panel 0x09; Start-Sleep -Milliseconds 20 }
+  Send-Key $panel 0x20
+  $up = [Qa110]::WaitClass($procId, "Gyp.UpdatePanel", 3000)
+  Check ($up -ne [IntPtr]::Zero) "update-shot: update panel opens from 检查更新"
+  if ($up -ne [IntPtr]::Zero) {
+    Start-Sleep -Milliseconds 1800
+    Save-Shot "qa110-update-light.png" $up
+    [Qa110]::Post($up, 0x0010, 0, 0)
+    [void][Qa110]::WaitGone($up, 2000)
+  }
+  Stop-App
+}
+
 Write-Output ("QA done, failures: " + $script:fails)
 if ($script:fails -gt 0) { exit 1 }
