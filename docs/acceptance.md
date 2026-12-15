@@ -74,7 +74,7 @@ Model: ids are unique and not reused
 | 小尺寸使用专用帧而非母版缩小 | ✅ | `ui::BrandMark` 按目标实际像素选取覆盖所需的最小帧：100% 标题栏用 24 px 帧、200% 用 48 px 帧；10 个 RCDATA 帧全部编入 exe（856…32404 字节） |
 | 透明背景与边缘 Alpha | ✅ | PNG 角落像素 A = 0，半透明边缘 RGB 为直通 Alpha（如 48 px 帧 A=49 处 RGB≈249,255,255），运行时由 WIC 转为预乘 BGRA |
 | 隐藏到托盘、设备丢失后仍可重绘 | ✅ | `BrandMark::Reset()` 接入 `DiscardDeviceResources()`、关于/更新窗口的 `target.Reset()`；回归中多次打开关于与更新窗口、关闭后主窗口正常 |
-| `tools/qa109.ps1` 全量通过 | ✅ | 8 个主题标题栏、关于与更新窗口浅色/深色共 12 张截图；18 项 `PASS`，0 失败 |
+| `tools/qa109.ps1` 全量通过 | ✅ | 8 个主题标题栏、关于与更新窗口浅色/深色共 12 张截图；16 项 `PASS`，0 失败 |
 | 全界面使用霞鹜 975 圆体 SC，缺字体时逐级回退 | ✅ | 启动日志 `ui font family = LXGW 975 Yuan SC`；浅色/深色截图字形一致 |
 | 编辑标签 / 编辑快捷方式：独立弹出窗口，控件字体为 975 圆体 | ✅ | docs/dlg-label.png、docs/dlg-item.png（`docs/screenshot-rename.png` 为已删除的内联输入框旧图） |
 
