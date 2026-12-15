@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.20)
 
-project(Gyp VERSION 1.0.8 LANGUAGES CXX RC)
+project(Gyp VERSION 1.0.9 LANGUAGES CXX RC)
 
 if(NOT MSVC)
   message(FATAL_ERROR "Gyp is a Windows-only MSVC project.")
@@ -31,6 +31,7 @@ set(GYP_PLATFORM_SOURCES
 
 set(GYP_UI_SOURCES
   src/ui/Theme.cpp
+  src/ui/BrandMark.cpp
   src/ui/TextFormats.cpp
   src/ui/EditDialogs.cpp
   src/ui/AboutBox.cpp
@@ -65,7 +66,7 @@ target_compile_definitions(Gyp PRIVATE
   UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
   _CRT_SECURE_NO_WARNINGS
   WINVER=0x0A00 _WIN32_WINNT=0x0A00 NTDDI_VERSION=0x0A000000
-  GYP_VERSION_STRING=L"1.0.8"
+  GYP_VERSION_STRING=L"1.0.9"
 )
 
 target_compile_options(Gyp PRIVATE /utf-8 /W4 /permissive- /Zc:__cplusplus /Zc:preprocessor /EHsc /GR-)

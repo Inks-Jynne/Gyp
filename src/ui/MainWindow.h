@@ -14,6 +14,7 @@
 #include "platform/DropTarget.h"
 #include "platform/IconLoader.h"
 #include "ui/Grid.h"
+#include "ui/BrandMark.h"
 #include "ui/EditDialogs.h"
 #include "ui/Sidebar.h"
 #include "ui/TextFormats.h"
@@ -122,7 +123,6 @@ private:
     void Paint();
     void PaintTitleBar(ID2D1RenderTarget* target);
     void PaintGlassBackdrop(ID2D1RenderTarget* target);
-    void PaintBrandMark(ID2D1RenderTarget* target, float left, float top, float size);
 
     Microsoft::WRL::ComPtr<ID2D1SolidColorBrush> Brush(const D2D1_COLOR_F& color);
 
@@ -176,6 +176,7 @@ private:
     Store store_;
     Theme theme_;
     TextFormats fonts_;
+    ui::BrandMark brandMark_;   // layered-glass mark, drawn in the title bar
     Sidebar sidebar_;
     Grid grid_;
     IconLoader iconLoader_;

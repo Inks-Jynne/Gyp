@@ -39,3 +39,16 @@
 #define IDC_SET_STYLE_LAVENDER 1212
 #define IDC_SET_OPACITY 1210
 #define IDC_SET_OPACITY_VALUE 1211
+
+// Layered-glass brand mark frames: RCDATA PNGs generated from res/app.ico by
+// tools/make-logo.ps1, drawn in-window by ui::BrandMark.
+#define IDR_BRAND_MARK_16 2001
+#define IDR_BRAND_MARK_20 2002
+#define IDR_BRAND_MARK_24 2003
+#define IDR_BRAND_MARK_32 2004
+#define IDR_BRAND_MARK_40 2005
+#define IDR_BRAND_MARK_48 2006
+#define IDR_BRAND_MARK_64 2007
+#define IDR_BRAND_MARK_96 2008
+#define IDR_BRAND_MARK_128 2009
+#define IDR_BRAND_MARK_256 2010

@@ -21,6 +21,7 @@
 
 #include <windowsx.h>
 
+#include "ui/BrandMark.h"
 #include "ui/TextFormats.h"
 #include "ui/Theme.h"
 
@@ -67,6 +68,7 @@ struct State {
     float scale = 1.0f;
     ComPtr<ID2D1Factory> d2d;
     ComPtr<ID2D1HwndRenderTarget> target;
+    BrandMark mark;   // layered-glass mark on this panel's target
     ComPtr<IDWriteTextFormat> titleFormat;
     ComPtr<IDWriteTextFormat> bodyFormat;
     ComPtr<IDWriteTextFormat> smallFormat;
@@ -349,7 +351,10 @@ void EnsureTarget(State& state) {
     if (state.target) {
         const D2D1_SIZE_U current = state.target->GetPixelSize();
         if (current.width != size.width || current.height != size.height) {
-            if (FAILED(state.target->Resize(&size))) state.target.Reset();
+            if (FAILED(state.target->Resize(&size))) {
+                state.target.Reset();
+                state.mark.Reset();
+            }
         }
         if (state.target) return;
     }
@@ -379,58 +384,6 @@ D2D1_RECT_F ActionRect(const State& state) {
                        top + 30.0f * state.scale);
 }
 
-
-// App-icon style mark: one gradient tile with a white two-plate glyph.
-void DrawMark(ID2D1RenderTarget* target, float centreX, float centreY, float size) {
-    const float left = centreX - size * 0.5f;
-    const float top = centreY - size * 0.5f;
-    const float radius = size * 0.28f;
-
-    const D2D1_GRADIENT_STOP stops[2] = {
-        {0.0f, D2D1::ColorF(0x6FA0FF)},
-        {1.0f, D2D1::ColorF(0x2C5CE0)},
-    };
-    ComPtr<ID2D1GradientStopCollection> collection;
-    ComPtr<ID2D1LinearGradientBrush> tile;
-    if (SUCCEEDED(target->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2,
-                                                       D2D1_EXTEND_MODE_CLAMP,
-                                                       collection.GetAddressOf())) &&
-        collection) {
-        target->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(left, top),
-                                                D2D1::Point2F(left, top + size)),
-            collection.Get(), tile.GetAddressOf());
-    }
-    if (tile) {
-        target->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(left, top, left + size, top + size), radius, radius),
-            tile.Get());
-    }
-
-    // Two plates in white, the same silhouette as the title-bar mark.
-    const float plate = size * 0.34f;
-    const float offset = size * 0.13f;
-    const float plateRadius = size * 0.10f;
-    const float group = plate + offset;
-    const float x = centreX - group * 0.5f;
-    const float y = centreY - group * 0.5f;
-    ComPtr<ID2D1SolidColorBrush> soft;
-    ComPtr<ID2D1SolidColorBrush> solid;
-    target->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.55f), soft.GetAddressOf());
-    target->CreateSolidColorBrush(D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.95f), solid.GetAddressOf());
-    if (soft) {
-        target->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(x, y, x + plate, y + plate), plateRadius, plateRadius),
-            soft.Get());
-    }
-    if (solid) {
-        target->FillRoundedRectangle(
-            D2D1::RoundedRect(D2D1::RectF(x + offset, y + offset, x + offset + plate,
-                                          y + offset + plate),
-                              plateRadius, plateRadius),
-            solid.Get());
-    }
-}
 
 void AdvanceFades(State& state) {
     const ULONGLONG now = ::GetTickCount64();
@@ -530,7 +483,13 @@ void Paint(State& state) {
 
     // --- centred content ---------------------------------------------------
     const float centreX = width * 0.5f;
-    DrawMark(target, centreX, 80.0f * scale, 64.0f * scale);
+    {
+        // Layered-glass brand mark, 64 DIP box centred over the version label.
+        const float side = 64.0f * scale;
+        const float top = 80.0f * scale - side * 0.5f;
+        state.mark.Draw(target, D2D1::RectF(centreX - side * 0.5f, top,
+                                            centreX + side * 0.5f, top + side));
+    }
 
     if (state.versionFormat) {
         const std::wstring label = L"\u7248\u672c " + state.currentVersion;
@@ -627,7 +586,10 @@ void Paint(State& state) {
     if (contentLayer) target->PopLayer();
 
     const HRESULT hr = target->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET) state.target.Reset();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        state.target.Reset();
+        state.mark.Reset();
+    }
 }
 
 } // namespace

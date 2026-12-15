@@ -3,6 +3,24 @@
 版本号对应 `CMakeLists.txt` 的 `project(Gyp VERSION …)` 与 `res/app.rc` 的 `VS_VERSION_INFO`。
 
 
+## 1.0.9
+
+### 标识与界面
+
+- **全新双层液态玻璃图标**：两片错叠的冰蓝与浅紫玻璃卡片作为 Gyp 的标志，前片微微卷起，后片的轮廓穿过重叠处形成一条弯曲的折射线；小尺寸版放大了主体并加深两片之间的边界。采用设计方提供的 `Gyp-Layered-Glass.ico`（16 / 20 / 24 / 32 / 40 / 48 / 64 / 96 / 128 / 256 px 共 10 档）与 1024 px 透明 PNG，原先的四格蓝色叠片标志全部停用。
+- **应用图标**：`res/app.ico` 与 `design/app.ico` 换成新的 10 档 ICO，嵌入为 `IDI_APP_ICON`。exe 文件图标、任务栏、Alt+Tab、系统托盘统一走这一份资源；主窗口创建时按系统 DPI 用 `GetSystemMetricsForDpi` 取对应像素尺寸（100% 时 32/16 px，150% 时 48/24 px），不再把 32 px 拉伸到高缩放屏幕。
+- **标题栏标识**：左侧品牌位从 Direct2D 直绘四格旧标改为新的玻璃卡片图标，24 DIP 方框位于 x=12、与标题文字间隔 8 DIP（浅色/深色及四款主题通用）。
+- **关于窗口**：顶部 40 DIP 的品牌位改用新图标，标题、版本、正文左边线不变，窗口高度随品牌位增高 6 px。
+- **检查更新窗口**：原蓝色渐变磁贴上画白色双片的临时标志，改为直接绘制新的双层玻璃图标（64 DIP 居中），浅色与深色主题下均可辨认。
+- **新增 `ui::BrandMark`**（`src/ui/BrandMark.h/.cpp`）：从内嵌资源解码 PNG 帧并缓存 Direct2D 位图。它依据目标渲染表面的实际像素尺寸选取覆盖所需大小的最小图标帧（例如 100% 时标题栏用 24 px 帧、关于用 40 px 帧、更新窗口用 64 px 帧），因此小尺寸使用的是设计方单独绘制的放大主体版本，而不是 1024 px 主图的模糊缩小。位图归属于各自窗口的渲染目标，隐藏到托盘、设备丢失与窗口销毁时调用 `Reset()`；解码使用 WIC 输出预乘 Alpha，边缘无暗边。
+- **资源与构建**：`tools/make-logo.ps1` 重写为从 `design/layered-glass/Gyp-Layered-Glass.ico` 提取各档帧生成 `res/brand/mark-<px>.png`，并同步 `res/app.ico`、`design/app.ico`；`res/app.rc` 以 `IDR_BRAND_MARK_*` 将 10 帧作为 RCDATA 编入 exe。旧版 `design/gyp-logo*.svg` 与 `design/png/` 已移除。
+
+### 验证
+
+- `GypTests`：118 项检查、0 失败（标识改动不涉及核心数据层）。
+- 新增 `tools/qa109.ps1`：在隔离 `GYP_DATA_DIR` 下启动 `build/Release/Gyp.exe`，逐一截取经典 / 冰玻璃 / 冰浅紫 / 冰果冻各自浅色与深色的标题栏，以及浅色与深色的关于窗口、检查更新窗口；对经典浅色与深色的标题栏、关于和更新窗口的品牌区域做彩色像素计数，确认新标识确实绘制而非空白。全部通过。
+- 核对构建产物：`ExtractAssociatedIcon` 取出的 32 px 图标为新版玻璃卡片；exe 资源表中 `IDI_APP_ICON` 含 10 个 ICON 条目（16–256 px），10 个 RCDATA 品牌帧齐全；PNG 四角 Alpha=0、边缘为直通 Alpha，WIC 转换后为预乘 BGRA。
+
 ## 1.0.8
 
 按 1.0.7 的独立测试报告修复以下问题，并为每项补上可重复的回归用例。

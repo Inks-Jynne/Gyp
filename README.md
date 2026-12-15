@@ -4,7 +4,7 @@ Windows 桌面快捷方式收纳启动板：把散落在桌面、开始菜单和
 
 C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI 框架 · 单个 exe、无运行库依赖。
 
-![冰果冻主题](docs/compare-jelly.png)
+![Gyp 双层液态玻璃标识](design/layered-glass/Gyp-Layered-Glass-Preview.png)
 
 ## 特性
 
@@ -55,11 +55,19 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 
 检查更新窗口（版本、状态与按钮一一对应，可拖动、不可拉伸）：
 
-![检查更新](docs/upd-tight-ok.png)
+![检查更新](docs/qa109-update-light.png)
+
+## 标识
+
+标识是两片错叠的**冰蓝与浅紫玻璃卡片**，呼应分类与快捷方式：前片微微卷起，后片的轮廓穿过重叠处，形成一条弯曲的折射线。小尺寸版放大了主体，也加深了两片之间的边界。
+
+- 应用图标 `res/app.ico` 取自提供的 `Gyp-Layered-Glass.ico`，含 16 / 20 / 24 / 32 / 40 / 48 / 64 / 96 / 128 / 256 px 共 10 帧；exe、任务栏、Alt+Tab 与托盘共用这一份资源（托盘与任务栏按系统 DPI 取对应档位）。
+- 标题栏（24 DIP）、关于窗口（40 DIP）与检查更新窗口（64 DIP）由 `ui::BrandMark` 用同一 ICO 的各档帧绘制，并从内嵌的 `res/brand/mark-<px>.png` 按实际像素挑选覆盖所需大小的最小帧，所以小尺寸是设计方单独绘制的小图，而不是大图缩小。
+- 源文件在 `design/layered-glass/`：1024 px 透明 PNG、10 档 ICO、预览图。改动图标后运行 `powershell -ExecutionPolicy Bypass -File tools/make-logo.ps1` 会更新 `res/app.ico`、`design/app.ico` 与 `res/brand/` 的各档帧。
 
 ## 快速开始
 
-1. 从 [Releases](../../releases) 下载 `Gyp-1.0.8-win64.zip`，解压到任意文件夹。
+1. 从 [Releases](../../releases) 下载 `Gyp-1.0.9-win64.zip`，解压到任意文件夹。
 2. 双击 `Gyp.exe`。首次启动会自动创建「常用」分类，数据写在 `%APPDATA%\Gyp\data.json`。
 3. 把快捷方式拖进窗口，或右键空白处添加。
 
@@ -80,7 +88,7 @@ cmake --build build --config Release
 ```powershell
 cmake --build build --config Release --target GypTests
 ctest --test-dir build -C Release --output-on-failure
-# 75 checks, 0 failures
+# 118 checks, 0 failures
 ```
 
 ## 数据与备份
@@ -114,13 +122,13 @@ ctest --test-dir build -C Release --output-on-failure
 src/
 ├─ app/        main.cpp（单实例、消息循环、--silent）、DebugLog
 ├─ ui/         MainWindow  Sidebar  Grid  ContextMenu  CategoryPicker
-│              EditPanels  SettingsPanel  AboutBox  Theme  TextFormats  TrayIcon
+│              EditPanels  SettingsPanel  AboutBox  Theme  TextFormats  TrayIcon  BrandMark
 ├─ core/       Model（分类与条目）Store（JSON 原子写 + 防抖 + 备份恢复）
 │              AppPaths  Types  Utf
 └─ platform/   ShellLink  Launcher  IconLoader  DropTarget  Hotkey  AutoStart
-res/           app.rc  app.manifest（PerMonitorV2 + asInvoker + comctl32 v6）  app.ico
-design/        Logo 矢量源、各尺寸位图
-tools/         make-logo.ps1  seed-demo.ps1  capture.ps1（开发脚本，不参与编译）
+res/           app.rc  app.manifest（PerMonitorV2 + asInvoker + comctl32 v6）  app.ico  brand/mark-*.png（品牌标识帧）
+design/        layered-glass/：双层液态玻璃标识源文件（1024 PNG、10 档 ICO、预览）
+tools/         make-logo.ps1（生成标识帧与 app.ico）  seed-demo.ps1  capture.ps1  qa109.ps1（开发脚本，不参与编译）
 tests/         test_core.cpp
 docs/          截图与验收记录
 ```

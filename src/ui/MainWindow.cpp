@@ -151,10 +151,13 @@ bool MainWindow::Create(HINSTANCE instance, bool silent) {
     iconPx_ = IconLoader::BucketForScale(scale_);
     if (!fonts_.Create(dwriteFactory_.Get(), scale_)) return false;
 
-    const int smallCx = ::GetSystemMetrics(SM_CXSMICON);
-    const int smallCy = ::GetSystemMetrics(SM_CYSMICON);
-    const int largeCx = ::GetSystemMetrics(SM_CXICON);
-    const int largeCy = ::GetSystemMetrics(SM_CYICON);
+    // Ask the multi-frame app icon for the size that matches the display scale,
+    // so the tray and taskbar get the redrawn small frames (16/20/24/32/40/48...)
+    // instead of a stretched 32 px bitmap at 125-200%.
+    const int smallCx = ::GetSystemMetricsForDpi(SM_CXSMICON, dpi_);
+    const int smallCy = ::GetSystemMetricsForDpi(SM_CYSMICON, dpi_);
+    const int largeCx = ::GetSystemMetricsForDpi(SM_CXICON, dpi_);
+    const int largeCy = ::GetSystemMetricsForDpi(SM_CYICON, dpi_);
     appIconSmall_ = static_cast<HICON>(::LoadImageW(instance_, MAKEINTRESOURCEW(IDI_APP_ICON),
                                                     IMAGE_ICON, smallCx, smallCy, LR_DEFAULTCOLOR));
     appIconLarge_ = static_cast<HICON>(::LoadImageW(instance_, MAKEINTRESOURCEW(IDI_APP_ICON),
@@ -374,6 +377,7 @@ bool MainWindow::EnsureDeviceResources() {
 
 void MainWindow::DiscardDeviceResources() {
     renderTarget_.Reset();
+    brandMark_.Reset();  // its bitmap belonged to the discarded target
     grid_.OnScaleChanged();
 }
 
@@ -471,52 +475,6 @@ void MainWindow::TickAnimation() {
 // ---------------------------------------------------------------------------
 // painting
 // ---------------------------------------------------------------------------
-
-// The simplified logo mark: four flat squares on the 16px grid (logo spec §5).
-// Drawn rather than blitted, so it stays crisp at any DPI and follows the theme.
-void MainWindow::PaintBrandMark(ID2D1RenderTarget* target, float left, float top, float size) {
-    if (!target) return;
-    // 256-base geometry: plate 116, offset 44, radius 32, centred in the canvas.
-    const float plate = size * (116.0f / 256.0f);
-    const float offset = size * (44.0f / 256.0f);
-    const float radius = size * (32.0f / 256.0f);
-    const float margin = (size - plate - offset) * 0.5f;
-    const float backLeft = left + margin;
-    const float backTop = top + margin;
-    const float frontLeft = backLeft + offset;
-    const float frontTop = backTop + offset;
-
-    auto backBrush = Brush(theme_.dark ? ColorFromHex(0x46527A) : ColorFromHex(0xBECCE8));
-    if (!backBrush) return;
-
-    Microsoft::WRL::ComPtr<ID2D1LinearGradientBrush> frontBrush;
-    const D2D1_GRADIENT_STOP stops[2] = {
-        {0.0f, ColorFromHex(0x5B93FF)},
-        {1.0f, ColorFromHex(0x2C5CE0)},
-    };
-    Microsoft::WRL::ComPtr<ID2D1GradientStopCollection> stopCollection;
-    if (SUCCEEDED(target->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2,
-                                                       D2D1_EXTEND_MODE_CLAMP, &stopCollection)) &&
-        stopCollection) {
-        target->CreateLinearGradientBrush(
-            D2D1::LinearGradientBrushProperties(D2D1::Point2F(frontLeft, frontTop),
-                                                D2D1::Point2F(frontLeft, frontTop + plate)),
-            stopCollection.Get(), &frontBrush);
-    }
-    auto frontFallback = frontBrush ? nullptr : Brush(ColorFromHex(0x3B7BF6));
-    ID2D1Brush* front = frontBrush ? static_cast<ID2D1Brush*>(frontBrush.Get())
-                                   : static_cast<ID2D1Brush*>(frontFallback.Get());
-    if (!front) return;
-
-    target->FillRoundedRectangle(
-        D2D1::RoundedRect(D2D1::RectF(backLeft, backTop, backLeft + plate, backTop + plate),
-                          radius, radius),
-        backBrush.Get());
-    target->FillRoundedRectangle(
-        D2D1::RoundedRect(D2D1::RectF(frontLeft, frontTop, frontLeft + plate, frontTop + plate),
-                          radius, radius),
-        front);
-}
 
 void MainWindow::PaintGlassBackdrop(ID2D1RenderTarget* target) {
     if (!target) return;
@@ -782,14 +740,18 @@ void MainWindow::PaintTitleBar(ID2D1RenderTarget* target) {
     const float width = static_cast<float>(client.right);
     const float height = kTitleHeight * scale_;
 
-    // Brand lockup: 18x18 mark at x=14, 8px gap, then the product name.
-    const float markSize = 18.0f * scale_;
-    PaintBrandMark(target, 14.0f * scale_, (height - markSize) * 0.5f, markSize);
+    // Brand lockup: layered-glass mark in a 24 DIP box at x=12, 8px gap, then the
+    // product name. At 100% the mark draws the redrawn 24 px frame; at higher DPI
+    // BrandMark picks the frame that matches its real pixel size.
+    const float markLeft = 12.0f * scale_;
+    const float markSize = 24.0f * scale_;
+    const float markTop = (height - markSize) * 0.5f;
+    brandMark_.Draw(target, D2D1::RectF(markLeft, markTop, markLeft + markSize, markTop + markSize));
 
     if (fonts_.caption) {
         auto brush = Brush(theme_.textSecondary);
         const D2D1_RECT_F textRect =
-            D2D1::RectF(40.0f * scale_, 0.0f, width - 120.0f * scale_, height);
+            D2D1::RectF(44.0f * scale_, 0.0f, width - 120.0f * scale_, height);
         const wchar_t* title = L"Gyp";
         target->DrawTextW(title, 3, fonts_.caption.Get(), textRect, brush.Get());
     }

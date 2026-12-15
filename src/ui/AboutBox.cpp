@@ -10,6 +10,7 @@
 
 #include <windowsx.h>
 
+#include "ui/BrandMark.h"
 #include "ui/TextFormats.h"
 
 #pragma comment(lib, "d2d1.lib")
@@ -22,7 +23,7 @@ using Microsoft::WRL::ComPtr;
 
 constexpr float kWidth = 400.0f;
 constexpr float kPadding = 22.0f;
-constexpr float kMarkSize = 34.0f;
+constexpr float kMarkSize = 40.0f;  // box for the layered-glass mark artwork
 constexpr float kButtonWidth = 78.0f;
 constexpr float kButtonHeight = 30.0f;
 
@@ -32,6 +33,7 @@ struct AboutState {
     float scale = 1.0f;
     ComPtr<ID2D1Factory> d2d;
     ComPtr<ID2D1HwndRenderTarget> target;
+    BrandMark mark;   // layered-glass brand mark on this window's target
     ComPtr<IDWriteTextFormat> titleFormat;
     ComPtr<IDWriteTextFormat> versionFormat;
     ComPtr<IDWriteTextFormat> bodyFormat;
@@ -60,7 +62,10 @@ void EnsureTarget(AboutState& state) {
     if (state.target) {
         const D2D1_SIZE_U current = state.target->GetPixelSize();
         if (current.width != size.width || current.height != size.height) {
-            if (FAILED(state.target->Resize(&size))) state.target.Reset();
+            if (FAILED(state.target->Resize(&size))) {
+                state.target.Reset();
+                state.mark.Reset();
+            }
         }
         if (state.target) return;
     }
@@ -115,44 +120,12 @@ void Paint(AboutState& state) {
     target->DrawRectangle(D2D1::RectF(0.5f, 0.5f, width - 0.5f, height - 0.5f), borderBrush.Get(),
                           1.0f);
 
-    // Brand mark: two plates, the same geometry as the title bar.
+    // Brand mark: the layered-glass app icon, drawn from the embedded frames.
     {
-        const float plate = kMarkSize * scale * (116.0f / 256.0f);
-        const float offset = kMarkSize * scale * (44.0f / 256.0f);
-        const float radius = kMarkSize * scale * (32.0f / 256.0f);
-        const float margin = (kMarkSize * scale - plate - offset) * 0.5f;
-        const float left = kPadding * scale + margin;
-        const float top = kPadding * scale + margin;
-        ComPtr<ID2D1SolidColorBrush> back;
-        target->CreateSolidColorBrush(theme.dark ? D2D1::ColorF(0x46527A) : D2D1::ColorF(0xBECCE8),
-                                      back.GetAddressOf());
-        const D2D1_GRADIENT_STOP stops[2] = {
-            {0.0f, D2D1::ColorF(0x5B93FF)},
-            {1.0f, D2D1::ColorF(0x2C5CE0)},
-        };
-        ComPtr<ID2D1GradientStopCollection> collection;
-        ComPtr<ID2D1LinearGradientBrush> front;
-        if (SUCCEEDED(target->CreateGradientStopCollection(stops, 2, D2D1_GAMMA_2_2,
-                                                           D2D1_EXTEND_MODE_CLAMP,
-                                                           collection.GetAddressOf())) &&
-            collection) {
-            target->CreateLinearGradientBrush(
-                D2D1::LinearGradientBrushProperties(D2D1::Point2F(left + offset, top + offset),
-                                                    D2D1::Point2F(left + offset, top + offset + plate)),
-                collection.Get(), front.GetAddressOf());
-        }
-        if (back) {
-            target->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(left, top, left + plate, top + plate), radius, radius),
-                back.Get());
-        }
-        if (front) {
-            target->FillRoundedRectangle(
-                D2D1::RoundedRect(D2D1::RectF(left + offset, top + offset, left + offset + plate,
-                                              top + offset + plate),
-                                  radius, radius),
-                front.Get());
-        }
+        const float side = kMarkSize * scale;
+        const float left = kPadding * scale;
+        const float top = kPadding * scale;
+        state.mark.Draw(target, D2D1::RectF(left, top, left + side, top + side));
     }
 
     const float textLeft = kPadding * scale + kMarkSize * scale + 14.0f * scale;
@@ -200,7 +173,10 @@ void Paint(AboutState& state) {
     }
 
     const HRESULT hr = target->EndDraw();
-    if (hr == D2DERR_RECREATE_TARGET) state.target.Reset();
+    if (hr == D2DERR_RECREATE_TARGET) {
+        state.target.Reset();
+        state.mark.Reset();
+    }
 }
 
 void ConfigureFormats(AboutState& state, IDWriteFactory* dwrite, const std::wstring& body) {
@@ -367,6 +343,7 @@ void ShowAboutBox(HWND owner, IDWriteFactory* dwrite, const Theme& theme, float 
         }
         ::DestroyWindow(hwnd);
         state.target.Reset();
+        state.mark.Reset();
         if (owner) ::SetForegroundWindow(owner);
     }
 }

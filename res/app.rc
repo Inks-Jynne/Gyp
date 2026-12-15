@@ -6,12 +6,25 @@
 
 GYP_ICON_ID ICON "app.ico"
 
+/* Layered-glass brand mark frames for the in-window logo: the same artwork as
+   app.ico, one PNG per icon size so small displays use the redrawn small mark. */
+IDR_BRAND_MARK_16 RCDATA "brand\\mark-16.png"
+IDR_BRAND_MARK_20 RCDATA "brand\\mark-20.png"
+IDR_BRAND_MARK_24 RCDATA "brand\\mark-24.png"
+IDR_BRAND_MARK_32 RCDATA "brand\\mark-32.png"
+IDR_BRAND_MARK_40 RCDATA "brand\\mark-40.png"
+IDR_BRAND_MARK_48 RCDATA "brand\\mark-48.png"
+IDR_BRAND_MARK_64 RCDATA "brand\\mark-64.png"
+IDR_BRAND_MARK_96 RCDATA "brand\\mark-96.png"
+IDR_BRAND_MARK_128 RCDATA "brand\\mark-128.png"
+IDR_BRAND_MARK_256 RCDATA "brand\\mark-256.png"
+
 /* Application manifest: PerMonitorV2 DPI + asInvoker (see section 7.2 / 7.4). */
 1 RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION    1,0,8,0
- PRODUCTVERSION 1,0,8,0
+ FILEVERSION    1,0,9,0
+ PRODUCTVERSION 1,0,9,0
  FILEFLAGSMASK  0x3fL
  FILEFLAGS      0x0L
  FILEOS         VOS_NT_WINDOWS32
@@ -24,12 +37,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "Gyp"
             VALUE "FileDescription",  "Gyp - shortcut launcher"
-            VALUE "FileVersion",      "1.0.8.0"
+            VALUE "FileVersion",      "1.0.9.0"
             VALUE "InternalName",     "Gyp"
             VALUE "LegalCopyright",   "Copyright (C) 2026"
             VALUE "OriginalFilename", "Gyp.exe"
             VALUE "ProductName",      "Gyp"
-            VALUE "ProductVersion",   "1.0.8.0"
+            VALUE "ProductVersion",   "1.0.9.0"
         END
     END
     BLOCK "VarFileInfo"

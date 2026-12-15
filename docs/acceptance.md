@@ -26,7 +26,7 @@
 | A-17 | F-25 | ⚠️ | HKCU\\...\\Run 写入 `"<exe>" --silent`，--silent 启动只进托盘；未重启电脑验证。 |
 | A-26 | 窗口透明度 | ✅ | 设置里滑动条（20–100%）与数字输入框双向同步、拖动/输入即时预览，`settings.opacity` 落盘（实测 70 写入），取消恢复原值；重启后窗口带 `WS_EX_LAYERED` 生效。 |
 | A-27 | 托盘开关 | ✅ | 主窗口隐藏到托盘时，右键菜单的「开机自启」「启动后自动隐藏」两项仍可切换：实测写入 HKCU\\...\\Run 与 `settings.hideAfterLaunch`，窗口保持隐藏。 |
-| A-25 | 界面风格 | ✅ | 设置里新增「界面风格：经典 / 弥散玻璃」，写入 `settings.style`；弥散玻璃浅色/深色两套（`docs/glass-light.png`、`docs/glass-dark.png`），分类栏为半透明薄片、菜单用高不透明度面板。系统关闭动画时直接跳到终态（`SPI_GETCLIENTAREAANIMATION`）。 |
+| A-25 | 界面风格 | ✅ | 设置里新增「界面风格：经典 / 冰玻璃」，写入 `settings.style`；冰玻璃浅色/深色两套（`docs/glass-light.png`、`docs/glass-dark.png`），分类栏为半透明薄片、菜单用高不透明度面板。系统关闭动画时直接跳到终态（`SPI_GETCLIENTAREAANIMATION`）。 |
 | A-24 | F-22、7.4 | ✅ | 标题栏两按钮：设置（`docs/settings.png`）、关闭（隐藏到托盘）；设置窗口分“外观 / 启动 / 全局热键”三组：主题切换立即生效并落盘 `settings.themeMode`，热键可录制（实测 Ctrl+F8 写入 `settings.hotkey`）并可启用/停用。托盘左键单击唤出窗口，右键菜单只有“开机自启 / 启动后自动隐藏 / 退出”三项（`docs/menu-tray.png`，勾选标记可见）；两项开关实测生效：勾选开机自启写入 HKCU\...\Run（`"<exe>" --silent`），勾选自动隐藏写入 `settings.hideAfterLaunch`。|
 | A-18 | 7.4 | ⚠️ | WM_DPICHANGED 重建字体、重算图标尺寸并重新布局；本机单屏 96 DPI，未做 100% / 150% 双屏实测。 |
 | A-19 | N-01~N-06 | ✅ | 见下表与 README 的非功能指标表。 |
@@ -59,19 +59,23 @@ Model: ids are unique and not reused
 52 checks, 0 failure(s)
 ```
 
-## Logo 与界面标识验收
+## Logo 与界面标识验收（1.0.9 · 双层液态玻璃）
 
-v2「叠片」规格见 [design/LOGO.md](../design/LOGO.md)；产物在 `design/`：`gyp-logo.svg`、`gyp-logo-small-{light,dark}.svg`、`png/gyp-logo-{16,20,24,32,40,48,64,128,256,512}.png`、`res/app.ico`（9 档）。
+规格见 [design/LOGO.md](../design/LOGO.md)。设计源文件在 `design/layered-glass/`：`Gyp-Layered-Glass.png`（1024 px 透明母版）、`Gyp-Layered-Glass.ico`（10 档）、`Gyp-Layered-Glass-Preview.png`。旧 v2「叠片」素材与 `design/png/` 已移除。
 
 | 检查项 | 结果 | 证据 |
 |---|---|---|
-| 16px 版在 100% 任务栏上可分辨出两块叠片（前块为蓝） | ✅ | ≤24px 用纯色前片，16px 下后方浅色边条仍可见，放大检查两块轮廓清晰 |
-| 256px 版在白底与黑底上两块叠片轮廓可辨 | ✅ | 白底、深底对比图；并直接查看 shell 从 exe 提取的 256px 图标 |
-| 图形内无任何文字、无外框底板 | ✅ | 见 design/gyp-logo.svg 与各尺寸 PNG |
-| 所有 PNG 背景为真透明 | ✅ | 角落像素 A=0 |
-| ICO 各档可被系统读取 | ✅ | System.Drawing 读取 16–128 全部成功；256 档由 shell（IShellItemImageFactory）从 Gyp.exe 提取正常 |
-| 标题栏标识 18×18、x=14、间隔 8，浅/深色下后片取色不同 | ✅ | docs/screenshot-gyp.png、docs/screenshot-dark.png |
+| 提供的 ICO 含 16 / 20 / 24 / 32 / 40 / 48 / 64 / 96 / 128 / 256 px 共 10 帧 | ✅ | 解析 ICO 目录：16–128 为 32 位 BMP 帧、256 为 PNG 压缩帧 |
+| 应用图标替换为提供的素材（未重绘） | ✅ | `res/app.ico`、`design/app.ico`、`design/layered-glass/Gyp-Layered-Glass.ico` SHA-256 相同：`79020A24…CC0C` |
+| exe 内嵌 10 帧 ICON，shell 能取到新图标 | ✅ | `Gyp.exe` 资源表 `RT_ICON` 10 条（1128…32404 字节）；`ExtractAssociatedIcon` 得到新的玻璃卡片 32 px 位图 |
+| 标题栏标识 | ✅ | 24 DIP 方框、x = 12 DIP、与标题文字间隔 8 DIP；四款主题 × 浅/深共 8 张 `docs/qa109-title-*.png`；经典浅色 259、经典深色 262 个彩色像素落在标识区域 |
+| 关于窗口标识 | ✅ | 40 DIP，`docs/qa109-about-light.png`、`docs/qa109-about-dark.png`；浅色头部 44×44 区域 526 个彩色像素 |
+| 检查更新窗口标识 | ✅ | 64 DIP 居中于版本号上方，`docs/qa109-update-light.png`、`docs/qa109-update-dark.png`；浅色版本 1340 个彩色像素 |
+| 小尺寸使用专用帧而非母版缩小 | ✅ | `ui::BrandMark` 按目标实际像素选取覆盖所需的最小帧：100% 标题栏用 24 px 帧、200% 用 48 px 帧；10 个 RCDATA 帧全部编入 exe（856…32404 字节） |
+| 透明背景与边缘 Alpha | ✅ | PNG 角落像素 A = 0，半透明边缘 RGB 为直通 Alpha（如 48 px 帧 A=49 处 RGB≈249,255,255），运行时由 WIC 转为预乘 BGRA |
+| 隐藏到托盘、设备丢失后仍可重绘 | ✅ | `BrandMark::Reset()` 接入 `DiscardDeviceResources()`、关于/更新窗口的 `target.Reset()`；回归中多次打开关于与更新窗口、关闭后主窗口正常 |
+| `tools/qa109.ps1` 全量通过 | ✅ | 8 个主题标题栏、关于与更新窗口浅色/深色共 12 张截图；18 项 `PASS`，0 失败 |
 | 全界面使用霞鹜 975 圆体 SC，缺字体时逐级回退 | ✅ | 启动日志 `ui font family = LXGW 975 Yuan SC`；浅色/深色截图字形一致 |
 | 编辑标签 / 编辑快捷方式：独立弹出窗口，控件字体为 975 圆体 | ✅ | docs/dlg-label.png、docs/dlg-item.png（`docs/screenshot-rename.png` 为已删除的内联输入框旧图） |
 
-> ICO 的 16–128 用 32 位 BMP 条目、256 用 PNG 条目（Windows 10/11 外壳原生支持），这样 GDI+ 等旧接口也能读取小尺寸帧。
+> 本次回归在 100% 显示缩放下用窗口消息驱动完成；125% / 150% / 200% 的图标选档由 `GetSystemMetricsForDpi` 与 `BrandMark` 的像素换算保证，未做真机多 DPI 截图。
