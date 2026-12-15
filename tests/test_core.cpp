@@ -573,7 +573,120 @@ void TestSaveFailureIsBoundedAndRecovers() {
             std::chrono::steady_clock::now() - t1).count();
         CHECK(closeMs < 1200);
     }
+    // Remove the blocker directory so later tests share a writable data dir.
+    ::RemoveDirectoryW(blocker.c_str());
     ClearDir(dir);
+    ::SetEnvironmentVariableW(L"GYP_DATA_DIR", nullptr);
+}
+
+void TestShortcutIconSizeSetting() {
+    std::printf("Store: shortcut icon size tier (small / standard / large)\n");
+    using tb::ShortcutIconSize;
+    // One shared table drives the grid, DisplayIconSize and the icon bucket.
+    const tb::ShortcutIconMetrics small = tb::ShortcutIconMetricsFor(ShortcutIconSize::Small);
+    const tb::ShortcutIconMetrics standard = tb::ShortcutIconMetricsFor(ShortcutIconSize::Standard);
+    const tb::ShortcutIconMetrics large = tb::ShortcutIconMetricsFor(ShortcutIconSize::Large);
+    CHECK(small.iconDip == 32.0f && small.cellDip == 80.0f);
+    CHECK(standard.iconDip == 48.0f && standard.cellDip == 96.0f);
+    CHECK(large.iconDip == 64.0f && large.cellDip == 112.0f);
+    CHECK(tb::Settings{}.shortcutIconSize == ShortcutIconSize::Standard);
+    // The icon cache bucket is derived from the same tier table: DIP * DPI scale,
+    // rounded up to the next supported pixel size.
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Small, 1.0f) == 32);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Small, 1.25f) == 40);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Small, 1.5f) == 48);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Small, 2.0f) == 64);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Standard, 1.0f) == 48);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Standard, 1.25f) == 64);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Standard, 1.5f) == 96);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Standard, 2.0f) == 96);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Large, 1.0f) == 64);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Large, 1.25f) == 96);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Large, 1.5f) == 96);
+    CHECK(tb::ShortcutIconBucketFor(ShortcutIconSize::Large, 2.0f) == 128);
+
+    // paths::DataDir() is process-wide; earlier tests already pinned it to
+    // TempRoot(), so reset that shared directory for a clean fixture.
+    auto resetDir = [] {
+        const std::wstring root = TempRoot();
+        ClearDir(root);
+        ::CreateDirectoryW(root.c_str(), nullptr);
+    };
+    resetDir();
+    ::SetEnvironmentVariableW(L"GYP_DATA_DIR", TempRoot().c_str());
+    const std::wstring main = tb::paths::JsonPath();
+
+    auto makeModel = [](ShortcutIconSize tier) {
+        tb::Model model;
+        model.EnsureDefaultCategory();
+        model.RenameCategory(model.Categories()[0].id, L"KEEP");
+        model.GetSettings().shortcutIconSize = tier;
+        return model;
+    };
+
+    // Each tier serializes to the agreed string and survives a real disk round trip.
+    struct TierName { ShortcutIconSize tier; const char* name; };
+    const TierName tiers[] = {{ShortcutIconSize::Small, "small"},
+                              {ShortcutIconSize::Standard, "standard"},
+                              {ShortcutIconSize::Large, "large"}};
+    for (const TierName& entry : tiers) {
+        resetDir();
+        const std::string json = tb::Store::Serialize(makeModel(entry.tier));
+        const std::string field = std::string("\"shortcutIconSize\": \"") + entry.name + "\"";
+        CHECK(json.find(field) != std::string::npos);
+        {
+            tb::Store store;
+            CHECK(store.SaveNow(json));
+        }
+        tb::Model loaded;
+        tb::LoadReport report;
+        {
+            tb::Store store;
+            CHECK(store.Load(loaded, report));
+        }
+        CHECK(report.loaded && !report.usedBackup && !report.corrupt && !report.tooNew);
+        CHECK(loaded.GetSettings().shortcutIconSize == entry.tier);
+        CHECK(loaded.Categories().size() == 1 && loaded.Categories()[0].name == L"KEEP");
+    }
+
+    // Old config: the field is absent, every existing setting still loads and
+    // the new option takes its default (standard).
+    resetDir();
+    WriteText(main, "{\"version\":1,\"settings\":{\"opacity\":80},\"categories\":[{\"id\":\"c1\",\"name\":\"OLD\",\"items\":[]}]}");
+    {
+        tb::Model loaded;
+        tb::LoadReport report;
+        tb::Store store;
+        CHECK(store.Load(loaded, report));
+        CHECK(report.loaded && !report.usedBackup);
+        CHECK(loaded.GetSettings().shortcutIconSize == ShortcutIconSize::Standard);
+        CHECK(loaded.GetSettings().opacity == 80);
+        CHECK(loaded.Categories().size() == 1 && loaded.Categories()[0].name == L"OLD");
+    }
+
+    // Wrong type or an unknown string is ignored for this option only: standard
+    // is used, the rest of the library stays intact, and no backup is touched.
+    const char* badValues[] = {"\"2\"", "\"huge\"", "\"Standard\"", "\" small\"", "true",
+                               "null", "{}", "[]", "1.5"};
+    for (const char* value : badValues) {
+        resetDir();
+        const std::string doc =
+            std::string("{\"version\":1,\"settings\":{\"opacity\":75,\"shortcutIconSize\":") + value +
+            "},\"categories\":[{\"id\":\"c1\",\"name\":\"KEEP\",\"items\":[]}]}";
+        WriteText(main, doc);
+        tb::Model loaded;
+        tb::LoadReport report;
+        {
+            tb::Store store;
+            CHECK(store.Load(loaded, report));
+        }
+        CHECK(report.loaded && !report.usedBackup && !report.corrupt);
+        CHECK(loaded.GetSettings().shortcutIconSize == ShortcutIconSize::Standard);
+        CHECK(loaded.GetSettings().opacity == 75);
+        CHECK(loaded.Categories().size() == 1 && loaded.Categories()[0].name == L"KEEP");
+    }
+
+    ClearDir(TempRoot());
     ::SetEnvironmentVariableW(L"GYP_DATA_DIR", nullptr);
 }
 
@@ -593,6 +706,7 @@ int main() {
     TestBatchInsert();
     TestVersionValidationAndBackup();
     TestSaveFailureIsBoundedAndRecovers();
+    TestShortcutIconSizeSetting();
     std::printf("\n%d checks, %d failure(s)\n", g_checks, g_failures);
     return g_failures == 0 ? 0 : 1;
 }

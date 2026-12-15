@@ -24,6 +24,7 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 
 - 四款界面风格：**经典 / 冰玻璃 / 冰浅紫 / 冰果冻**，与「跟随系统 / 浅色 / 深色」正交组合。
 - 窗口透明度 20–100% 可调（滑条 + 数字输入），即时预览。
+- **快捷方式图标大小**：设置 → 外观 可选 小（32 DIP 图标 / 80 DIP 网格）、标准（48 / 96，默认）、大（64 / 112），确定后全局立即生效；切换时按条目 ID 保留选中项与浏览位置，图标按档位与 DPI 选择 32–256 px 缓存桶。
 - 所有弹层（菜单、设置、关于、编辑面板）都是自绘并跟随主题，无系统提示音。
 
 **更新**
@@ -49,13 +50,27 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 |---|---|
 | ![冰浅紫](docs/compare-lavender.png) | ![冰果冻](docs/jelly-dark.png) |
 
-设置面板（颜色模式 / 界面风格 / 窗口透明度 三行命名控件）：
+设置面板（颜色模式 / 界面风格 / 窗口透明度 / 快捷方式图标大小 四行命名控件）：
 
-![设置](docs/jelly-settings.png)
+![设置](docs/qa110-settings-jelly-light.png)
 
 检查更新窗口（版本、状态与按钮一一对应，可拖动、不可拉伸）：
 
-![检查更新](docs/qa109-update-light.png)
+![检查更新](docs/qa110-update-light.png)
+
+### 快捷方式图标大小
+
+同一窗口、同一份数据在三个档位下的网格（720 × 480，经典浅色）。设置 → 外观 → 快捷方式图标大小，三段单选，默认「标准」：
+
+![快捷方式图标大小三档对比](docs/qa110-tiers-compare.png)
+
+| 档位 | 图标边长 | 网格单元 | 第一行可容纳（720 DIP 宽窗口） |
+| --- | ---: | ---: | ---: |
+| 小 | 32 DIP | 80 × 80 DIP | 6 个 |
+| 标准（默认） | 48 DIP | 96 × 96 DIP | 5 个 |
+| 大 | 64 DIP | 112 × 112 DIP | 5 个，图标更大且两行名称完整 |
+
+键盘：`Tab` 进入或离开三段控件，`←` / `→` 切换 小 / 标准 / 大，`Space` 确认焦点所在的段；`Esc` 或「取消」不保存候选档位。
 
 ## 标识
 
@@ -67,7 +82,7 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 
 ## 快速开始
 
-1. 从 [Releases](../../releases) 下载 `Gyp-1.0.9-win64.zip`，解压到任意文件夹。
+1. 从 [Releases](../../releases) 下载 `Gyp-1.0.10-win64.zip`，解压到任意文件夹。
 2. 双击 `Gyp.exe`。首次启动会自动创建「常用」分类，数据写在 `%APPDATA%\Gyp\data.json`。
 3. 把快捷方式拖进窗口，或右键空白处添加。
 
@@ -88,7 +103,7 @@ cmake --build build --config Release
 ```powershell
 cmake --build build --config Release --target GypTests
 ctest --test-dir build -C Release --output-on-failure
-# 118 checks, 0 failures
+# 202 checks, 0 failures
 ```
 
 ## 数据与备份
@@ -128,7 +143,7 @@ src/
 └─ platform/   ShellLink  Launcher  IconLoader  DropTarget  Hotkey  AutoStart
 res/           app.rc  app.manifest（PerMonitorV2 + asInvoker + comctl32 v6）  app.ico  brand/mark-*.png（品牌标识帧）
 design/        layered-glass/：双层液态玻璃标识源文件（1024 PNG、10 档 ICO、预览）
-tools/         make-logo.ps1（生成标识帧与 app.ico）  seed-demo.ps1  capture.ps1  qa109.ps1（开发脚本，不参与编译）
+tools/         make-logo.ps1（生成标识帧与 app.ico）  seed-demo.ps1  capture.ps1  qa109.ps1  qa110.ps1（开发脚本，不参与编译）
 tests/         test_core.cpp
 docs/          截图与验收记录
 ```
@@ -138,6 +153,7 @@ docs/          截图与验收记录
 - **收纳**：`.lnk` 不是只记目标路径，而是把快捷方式文件本身复制成 `links/{id}.lnk`，之后用 `IShellLinkW + IPersistFile` 读目标（不调 `Resolve`，避免弹“查找目标”）。非 `.lnk` 记为 `path`。
 - **启动**：统一 `ShellExecuteExW`；管理员用 `runas`，用户取消 UAC（`ERROR_CANCELLED`）静默退出。清单声明 `asInvoker`，保证能接收资源管理器拖放。
 - **图标**：两个后台线程 + 内存/磁盘双层缓存；`.lnk` 先 `GetIconLocation`，再 `IShellItemImageFactory`，全失败才回退快捷方式本身。
+- **图标大小**：三档（32/80、48/96、64/112 DIP）由 `core/Types.h` 一张表驱动 Grid、图标绘制与缓存桶；桶按「档位 DIP × DPI」向上取整（32 / 40 / 48 / 64 / 96 / 128 / 256 px），可见项优先入队，切换档位后按新桶重新请求。
 - **窗口**：保留 `WS_THICKFRAME|WS_CAPTION`，在 `WM_NCCALCSIZE` 里把客户区扩到整窗（保留系统阴影 / 贴靠 / Win11 圆角），`WM_NCHITTEST` 自定标题与八向缩放。
 - **渲染**：`ID2D1HwndRenderTarget` 只在 `WM_PAINT` 绘制；动效期间 16 ms 定时器驱动，结束即停，空闲 CPU 约 0%。`D2DERR_RECREATE_TARGET` 时整组设备资源重建。
 - **拖放**：`IDropTarget` + `CF_HDROP`，`DragOver` 返回 `DROPEFFECT_LINK`；内部排序不用 OLE，鼠标捕获 + 让位动画。拖拽若异常中断（源窗口关掉、落点被别的窗口抢走），看门狗会在 700 ms 后自动清掉落点提示。

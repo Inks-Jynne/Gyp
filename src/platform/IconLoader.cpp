@@ -19,8 +19,6 @@ using Microsoft::WRL::ComPtr;
 namespace tb {
 namespace {
 
-constexpr int kBuckets[] = {48, 64, 96, 128, 256};
-
 // ---------------------------------------------------------------------------
 // WIC helpers (each worker keeps its own factory; WIC is not thread safe).
 // ---------------------------------------------------------------------------
@@ -286,19 +284,15 @@ void IconLoader::Stop() {
     queue_.clear();
 }
 
-int IconLoader::BucketForScale(float scale) {
-    const int target = static_cast<int>(48 * scale + 0.5f);
-    for (int bucket : kBuckets) {
-        if (target <= bucket) return bucket;
-    }
-    return kBuckets[std::size(kBuckets) - 1];
+int IconLoader::BucketForScale(ShortcutIconSize size, float scale) {
+    return ShortcutIconBucketFor(size, scale);
 }
 
 std::wstring IconLoader::KeyFor(const Request& request) {
     return request.itemId + L"@" + std::to_wstring(request.px);
 }
 
-std::shared_ptr<const IconPixels> IconLoader::Lookup(const Request& request) {
+std::shared_ptr<const IconPixels> IconLoader::Lookup(const Request& request, bool priority) {
     if (request.itemId.empty() || request.px <= 0) return nullptr;
     const std::wstring key = KeyFor(request);
 
@@ -309,7 +303,8 @@ std::shared_ptr<const IconPixels> IconLoader::Lookup(const Request& request) {
         if (failed_.count(key) || inflight_.count(key)) return nullptr;
         const std::uint64_t version = ++versionCounter_;
         inflight_[key] = version;
-        queue_.push_back(Job{request, key, version});
+        if (priority) queue_.push_front(Job{request, key, version});
+        else queue_.push_back(Job{request, key, version});
     }
     cv_.notify_one();
     return nullptr;
@@ -331,7 +326,7 @@ void IconLoader::Forget(const std::wstring& itemId) {
         for (auto it = inflight_.begin(); it != inflight_.end();) {
             it = (it->first.rfind(prefix, 0) == 0) ? inflight_.erase(it) : std::next(it);
         }
-        for (int bucket : kBuckets) {
+        for (int bucket : kShortcutIconBuckets) {
             const std::wstring path = paths::IconCachePath(itemId, bucket);
             ::DeleteFileW(path.c_str());
         }

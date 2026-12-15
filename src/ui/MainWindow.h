@@ -45,7 +45,11 @@ public:
     IDWriteFactory* DWrite() const { return dwriteFactory_.Get(); }
     float Scale() const { return scale_; }
     int IconSize() const { return iconPx_; }        // cache bucket in pixels
-    float DisplayIconSize() const { return 48.0f * scale_; }  // always 48 DIP on screen
+    float DisplayIconSize() const {
+        return ShortcutIconMetricsFor(model_.GetSettings().shortcutIconSize).iconDip * scale_;
+    }
+    // The confirmed tier; Grid asks for it so every layout path reads one value.
+    ShortcutIconSize ShortcutIconTier() const { return model_.GetSettings().shortcutIconSize; }
     ID2D1Factory* D2DFactory() const { return d2dFactory_.Get(); }
     IconLoader& Icons() { return iconLoader_; }
     Model& GetModel() { return model_; }
@@ -113,6 +117,7 @@ private:
     RECT InitialWindowRect() const;
     void ApplyTheme();
     void UpdateTrayIcon(bool force);
+    void UpdateIconBucket();
     void RegisterGlobalHotkey();
     void UnregisterGlobalHotkey();
 

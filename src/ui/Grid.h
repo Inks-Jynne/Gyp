@@ -31,6 +31,11 @@ public:
     // Seeds the category id at startup so the first switch away remembers the
     // initial category's scroll position.
     void SyncCategoryId();
+    // Seeds / applies the shortcut icon tier (small 32, standard 48, large 64
+    // DIP). The confirmed tier lives in Settings; Grid keeps the tier its
+    // current layout was built with so a change can re-anchor by item id.
+    void SyncShortcutIconTier();
+    void OnShortcutIconTierChanged(const std::vector<Item>& items);
     void OnScaleChanged();
 
     void Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std::vector<Item>& items);
@@ -72,6 +77,7 @@ private:
     };
 
     Metrics ComputeMetrics() const;
+    Metrics ComputeMetricsFor(ShortcutIconSize tier) const;
     D2D1_POINT_2F SlotTopLeft(int slot, const Metrics& metrics) const;
     int HitTestIndex(POINT clientPt, const std::vector<Item>& items) const;
     int SlotIndexAt(POINT clientPt, const std::vector<Item>& items) const;
@@ -79,7 +85,7 @@ private:
     int DisplaySlot(int modelIndex) const;
     void UpdateScrollBounds(const std::vector<Item>& items, const Metrics& metrics);
     bool IsMissingItem(const Item& item);
-    ID2D1Bitmap* IconBitmapFor(const Item& item, ID2D1RenderTarget* target);
+    ID2D1Bitmap* IconBitmapFor(const Item& item, ID2D1RenderTarget* target, bool priority = false);
     ID2D1SolidColorBrush* CachedBrush(ID2D1RenderTarget* target, const D2D1_COLOR_F& color);
     void ClearBrushCache();
     void DrawCell(ID2D1RenderTarget* target, const TextFormats& fonts, const Item& item,
@@ -98,6 +104,7 @@ private:
     float scrollTarget_ = 0.0f;
     float scrollMax_ = 0.0f;
     bool hoverInside_ = false;
+    ShortcutIconSize iconSizeTier_ = kDefaultShortcutIconSize;
 
     int hover_ = -1;
     D2D1_POINT_2F hoverPoint_{0.0f, 0.0f};  // pointer position inside the hovered cell

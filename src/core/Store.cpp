@@ -99,6 +99,30 @@ bool ReadBool(const Json& object, const char* key, bool fallback) {
     return fallback;
 }
 
+// The shortcut icon tier is an optional setting: absent, wrong-typed or
+// unknown values fall back to standard without failing the whole config and
+// without rotating a backup. Names are part of the on-disk format.
+ShortcutIconSize ReadShortcutIconSize(const Json& object, const char* key,
+                                      ShortcutIconSize fallback) {
+    if (!HasKey(object, key)) return fallback;
+    const Json& value = object[key];
+    if (!value.is_string()) return fallback;
+    const std::string& name = value.get_ref<const std::string&>();
+    if (name == "small") return ShortcutIconSize::Small;
+    if (name == "standard") return ShortcutIconSize::Standard;
+    if (name == "large") return ShortcutIconSize::Large;
+    return fallback;
+}
+
+const char* ShortcutIconSizeKey(ShortcutIconSize size) {
+    switch (size) {
+    case ShortcutIconSize::Small: return "small";
+    case ShortcutIconSize::Large: return "large";
+    case ShortcutIconSize::Standard:
+    default: return "standard";
+    }
+}
+
 ParseResult ParseInto(const std::string& text, Model& model, std::wstring& error) {
     Json doc;
     try {
@@ -150,6 +174,8 @@ ParseResult ParseInto(const std::string& text, Model& model, std::wstring& error
         settings.sidebarWidth = ReadInt(s, "sidebarWidth", settings.sidebarWidth);
         settings.style = ReadInt(s, "style", settings.style);
         settings.opacity = ReadInt(s, "opacity", settings.opacity);
+        settings.shortcutIconSize = ReadShortcutIconSize(s, "shortcutIconSize",
+                                                         kDefaultShortcutIconSize);
         settings.hotkeyMods = ReadInt(s, "hotkeyMods", settings.hotkeyMods);
         settings.hotkeyVk = ReadInt(s, "hotkeyVk", settings.hotkeyVk);
         settings.lastCategoryId = ReadWString(s, "lastCategoryId", settings.lastCategoryId);
@@ -465,6 +491,7 @@ std::string Store::Serialize(const Model& model) {
     settings["sidebarWidth"] = s.sidebarWidth;
     settings["style"] = s.style;
     settings["opacity"] = s.opacity;
+    settings["shortcutIconSize"] = ShortcutIconSizeKey(s.shortcutIconSize);
     Json win;
     win["x"] = s.winX;
     win["y"] = s.winY;

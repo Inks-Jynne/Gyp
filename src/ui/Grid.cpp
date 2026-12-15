@@ -11,10 +11,11 @@
 namespace tb {
 namespace {
 
-constexpr float kCellSize = 96.0f;
 constexpr float kGap = 4.0f;
 constexpr float kPadding = 12.0f;
-constexpr float kIconSize = 48.0f;
+// Shared by all three tiers: icon top inset and icon-to-label gap. With the
+// tier table in core/Types.h this leaves the same two-line label band (34 DIP)
+// in the 80 / 96 / 112 DIP cells.
 constexpr float kIconTop = 8.0f;
 constexpr float kLabelGap = 4.0f;
 
@@ -148,13 +149,152 @@ void Grid::OnCategoryChanged() {
 }
 
 void Grid::OnScaleChanged() {
+    // Bitmaps and pending decodes were requested for the previous pixel size.
     iconBitmaps_.clear();
     cellPos_.clear();
+    warmQueue_.clear();
 }
 
 void Grid::SyncCategoryId() {
     const Category* current = owner_ ? owner_->CurrentCategory() : nullptr;
     categoryId_ = current ? current->id : std::wstring();
+}
+
+void Grid::SyncShortcutIconTier() {
+    if (owner_) iconSizeTier_ = owner_->ShortcutIconTier();
+}
+
+void Grid::OnShortcutIconTierChanged(const std::vector<Item>& items) {
+    if (!owner_) return;
+    const ShortcutIconSize next = owner_->ShortcutIconTier();
+    if (next == iconSizeTier_) return;
+
+    // Capture anchors from the geometry that is still on screen, by item id.
+    // The first item of the topmost visible row stays at the same offset from
+    // the viewport top; the selected item stays selected even if re-finding it
+    // is needed after the layout change.
+    const Metrics oldMetrics = ComputeMetricsFor(iconSizeTier_);
+    const int count = static_cast<int>(items.size());
+    std::wstring anchorId;
+    float anchorOffset = 0.0f;
+    if (count > 0 && oldMetrics.columns > 0) {
+        const float oldPitch = oldMetrics.cellH + oldMetrics.gap;
+        const int oldRows = (count + oldMetrics.columns - 1) / oldMetrics.columns;
+        const int row = std::clamp(static_cast<int>(std::floor(std::max(0.0f, scroll_) / oldPitch)),
+                                   0, std::max(0, oldRows - 1));
+        const int index = row * oldMetrics.columns;
+        if (index >= 0 && index < count) {
+            anchorId = items[static_cast<size_t>(index)].id;
+            anchorOffset = static_cast<float>(row) * oldPitch - scroll_;
+        }
+    }
+    std::wstring selectedId;
+    if (selected_ >= 0 && selected_ < count) selectedId = items[static_cast<size_t>(selected_)].id;
+
+    // Commit the new tier; every calculation below reads the new geometry.
+    iconSizeTier_ = next;
+    const Metrics newMetrics = ComputeMetricsFor(next);
+    const int newColumns = std::max(1, newMetrics.columns);
+    float newScroll = 0.0f;
+    if (!anchorId.empty()) {
+        const float newPitch = newMetrics.cellH + newMetrics.gap;
+        for (int i = 0; i < count; ++i) {
+            if (items[static_cast<size_t>(i)].id == anchorId) {
+                const int row = i / newColumns;
+                newScroll = static_cast<float>(row) * newPitch - anchorOffset;
+                break;
+            }
+        }
+    }
+
+    // The geometry the transient states were built for is gone: end a drag,
+    // a hover, a settle animation or a ghost fade instead of letting them use
+    // cells of the old size.
+    pressing_ = false;
+    dragging_ = false;
+    settling_ = false;
+    settleItemId_.clear();
+    scrollbarDragging_ = false;
+    dragIndex_ = -1;
+    insertIndex_ = 0;
+    pressed_ = -1;
+    hover_ = -1;
+    ghosts_.clear();
+    cellPos_.clear();
+    hoverAlpha_.clear();
+    flash_.clear();
+    warmQueue_.clear();
+
+    // Drop D2D bitmaps for other pixel sizes; same-size buckets stay valid.
+    // IconLoader keeps its itemId@px cache, so switching back is instant.
+    const std::wstring keepSuffix = L"@" + std::to_wstring(owner_->IconSize());
+    for (auto it = iconBitmaps_.begin(); it != iconBitmaps_.end();) {
+        const bool keep = it->first.size() >= keepSuffix.size() &&
+                          it->first.compare(it->first.size() - keepSuffix.size(), keepSuffix.size(),
+                                            keepSuffix) == 0;
+        it = keep ? std::next(it) : iconBitmaps_.erase(it);
+    }
+
+    selected_ = -1;
+    if (!selectedId.empty()) {
+        for (int i = 0; i < count; ++i) {
+            if (items[static_cast<size_t>(i)].id == selectedId) {
+                selected_ = i;
+                break;
+            }
+        }
+    }
+
+    scroll_ = scrollTarget_ = std::max(0.0f, newScroll);
+    UpdateScrollBounds(items, newMetrics);   // clamp to the new content height
+
+    // Other visited categories keep their remembered browsing position too:
+    // translate each stored pixel scroll from the old grid to the new one by
+    // the item id in its top visible row, then clamp to that category's range.
+    const int oldColumns = std::max(1, oldMetrics.columns);
+    const float oldPitch = oldMetrics.cellH + oldMetrics.gap;
+    const float newPitch = newMetrics.cellH + newMetrics.gap;
+    const int newColumnsForMemory = newColumns;
+    const float viewHeight = rect_.bottom - rect_.top - 2.0f * newMetrics.pad;
+    const auto maxScrollFor = [&](int itemCount) {
+        const int rows = (itemCount + newColumnsForMemory - 1) / newColumnsForMemory;
+        const float contentHeight = static_cast<float>(rows) * newPitch - newMetrics.gap;
+        return std::max(0.0f, contentHeight - viewHeight);
+    };
+    std::unordered_map<std::wstring, float> remappedMemory;
+    if (owner_) {
+        for (const Category& category : owner_->Categories()) {
+            if (category.id == categoryId_) continue;
+            const auto stored = scrollMemory_.find(category.id);
+            if (stored == scrollMemory_.end()) continue;
+            const int otherCount = static_cast<int>(category.items.size());
+            if (otherCount <= 0) {
+                remappedMemory[category.id] = 0.0f;
+                continue;
+            }
+            const float oldScroll = std::max(0.0f, stored->second);
+            const int otherOldRows = (otherCount + oldColumns - 1) / oldColumns;
+            const int otherOldRow = std::clamp(static_cast<int>(std::floor(oldScroll / oldPitch)), 0,
+                                               std::max(0, otherOldRows - 1));
+            const int otherIndex = otherOldRow * oldColumns;
+            float otherNewScroll = 0.0f;
+            if (otherIndex < otherCount) {
+                const float otherOffset = static_cast<float>(otherOldRow) * oldPitch - oldScroll;
+                const int otherNewRow = otherIndex / newColumnsForMemory;
+                otherNewScroll = static_cast<float>(otherNewRow) * newPitch - otherOffset;
+            }
+            remappedMemory[category.id] = std::clamp(otherNewScroll, 0.0f, maxScrollFor(otherCount));
+        }
+    }
+    scrollMemory_.clear();
+    if (!categoryId_.empty()) {
+        scrollMemory_[categoryId_] = std::clamp(scrollTarget_, 0.0f, maxScrollFor(count));
+        scrollTarget_ = scrollMemory_[categoryId_];
+    }
+    for (const auto& entry : remappedMemory) scrollMemory_[entry.first] = entry.second;
+    SnapToLayout(items);                     // instant re-layout at the new tier
+    QueueIconWarmup(items);                  // visible cells are requested first in Paint
+    owner_->Repaint();
 }
 
 void Grid::ClearBrushCache() {
@@ -187,13 +327,18 @@ ID2D1SolidColorBrush* Grid::CachedBrush(ID2D1RenderTarget* target, const D2D1_CO
 }
 
 Grid::Metrics Grid::ComputeMetrics() const {
+    return ComputeMetricsFor(iconSizeTier_);
+}
+
+Grid::Metrics Grid::ComputeMetricsFor(ShortcutIconSize tier) const {
     const float scale = owner_ ? owner_->Scale() : 1.0f;
+    const ShortcutIconMetrics spec = ShortcutIconMetricsFor(tier);
     Metrics metrics;
-    metrics.cellW = kCellSize * scale;
-    metrics.cellH = kCellSize * scale;
+    metrics.cellW = spec.cellDip * scale;
+    metrics.cellH = spec.cellDip * scale;
     metrics.gap = kGap * scale;
     metrics.pad = kPadding * scale;
-    metrics.iconSize = kIconSize * scale;
+    metrics.iconSize = spec.iconDip * scale;
     const float contentWidth = std::max(0.0f, rect_.right - rect_.left - 2.0f * metrics.pad);
     const int columns = static_cast<int>(
         std::floor((contentWidth + metrics.gap) / (metrics.cellW + metrics.gap)));
@@ -309,7 +454,7 @@ void Grid::QueueIconWarmup(const std::vector<Item>& items) {
     }
 }
 
-ID2D1Bitmap* Grid::IconBitmapFor(const Item& item, ID2D1RenderTarget* target) {
+ID2D1Bitmap* Grid::IconBitmapFor(const Item& item, ID2D1RenderTarget* target, bool priority) {
     if (!owner_ || !target) return nullptr;
     const int px = owner_->IconSize();
     const std::wstring key = item.id + L"@" + std::to_wstring(px);
@@ -324,7 +469,8 @@ ID2D1Bitmap* Grid::IconBitmapFor(const Item& item, ID2D1RenderTarget* target) {
     request.iconPath = item.iconPath;
     request.px = px;
 
-    const std::shared_ptr<const IconPixels> pixels = owner_->Icons().Lookup(request);
+    // Visible tiles ask ahead of background warm-up work for other items.
+    const std::shared_ptr<const IconPixels> pixels = owner_->Icons().Lookup(request, priority);
     if (!pixels || pixels->width <= 0) return nullptr;
 
     Microsoft::WRL::ComPtr<ID2D1Bitmap> bitmap;
@@ -411,14 +557,17 @@ void Grid::DrawCell(ID2D1RenderTarget* target, const TextFormats& fonts, const I
     const D2D1_RECT_F iconRect =
         D2D1::RectF(iconLeft, iconTop, iconLeft + iconSize, iconTop + iconSize);
 
-    ID2D1Bitmap* bitmap = IconBitmapFor(item, target);
+    ID2D1Bitmap* bitmap = IconBitmapFor(item, target, true);
     if (bitmap) {
         target->DrawBitmap(bitmap, iconRect, 1.0f, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
     } else {
         ID2D1SolidColorBrush* placeholder = CachedBrush(target, theme.iconPlaceholder);
+        // The placeholder follows the tier's icon box; its corner stays in
+        // proportion on the 32 DIP small tier.
+        const float placeholderRadius = std::min(10.0f * scale, iconSize * 0.25f);
         if (placeholder)
-            target->FillRoundedRectangle(D2D1::RoundedRect(iconRect, 10.0f * scale, 10.0f * scale),
-                                         placeholder);
+            target->FillRoundedRectangle(
+                D2D1::RoundedRect(iconRect, placeholderRadius, placeholderRadius), placeholder);
     }
 
     if (owner_->DWrite() && fonts.item && !item.name.empty()) {
@@ -681,7 +830,7 @@ void Grid::Paint(ID2D1RenderTarget* target, const TextFormats& fonts, const std:
     // category switch instant instead of stalling inside one paint.
     if (!warmQueue_.empty()) {
         for (int i = 0; i < 4 && !warmQueue_.empty(); ++i) {
-            IconBitmapFor(warmQueue_.back(), target);
+            IconBitmapFor(warmQueue_.back(), target, false);
             warmQueue_.pop_back();
         }
         if (owner_) owner_->RequestAnimationFrame();
@@ -1244,7 +1393,7 @@ RECT Grid::NameRect(int index, const std::vector<Item>& items) const {
     RECT rect{};
     rect.left = static_cast<LONG>(pos.x + 4.0f * scale);
     rect.right = static_cast<LONG>(pos.x + metrics.cellW - 4.0f * scale);
-    rect.top = static_cast<LONG>(pos.y + kIconTop * scale + owner_->DisplayIconSize() + 3.0f * scale);
+    rect.top = static_cast<LONG>(pos.y + kIconTop * scale + metrics.iconSize + kLabelGap * scale);
     rect.bottom = static_cast<LONG>(rect.top + 20.0f * scale);
     return rect;
 }

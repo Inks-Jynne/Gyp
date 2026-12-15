@@ -12,6 +12,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/Types.h"
+
 namespace tb {
 
 // Raw icon pixels, premultiplied BGRA, top-down. Created on a worker thread,
@@ -44,13 +46,16 @@ public:
     void Stop();
 
     // UI thread. Returns cached pixels, or nullptr while the extraction runs.
-    std::shared_ptr<const IconPixels> Lookup(const Request& request);
+    // priority=true puts a request for a currently visible tile at the front of
+    // the worker queue, ahead of background warm-up work for other items.
+    std::shared_ptr<const IconPixels> Lookup(const Request& request, bool priority = false);
 
     // Drops memory + disk cache for an item (called when it is removed).
     void Forget(const std::wstring& itemId);
 
-    // 48 * dpi scale, rounded up to the nearest cache bucket.
-    static int BucketForScale(float scale);
+    // iconDip * dpi scale for the chosen tier, rounded up to the nearest cache
+    // bucket. Reuses the itemId@px cache key and background extraction.
+    static int BucketForScale(ShortcutIconSize size, float scale);
 
 private:
     struct Job {

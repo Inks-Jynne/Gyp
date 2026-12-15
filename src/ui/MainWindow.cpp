@@ -148,7 +148,6 @@ bool MainWindow::Create(HINSTANCE instance, bool silent) {
     theme_ = Theme::Detect();
     dpi_ = ::GetDpiForSystem();
     scale_ = static_cast<float>(dpi_) / 96.0f;
-    iconPx_ = IconLoader::BucketForScale(scale_);
     if (!fonts_.Create(dwriteFactory_.Get(), scale_)) return false;
 
     // Ask the multi-frame app icon for the size that matches the display scale,
@@ -166,6 +165,8 @@ bool MainWindow::Create(HINSTANCE instance, bool silent) {
     if (!RegisterWindowClass()) return false;
 
     LoadData();
+    // The stored icon-size tier is known only after the settings are loaded.
+    UpdateIconBucket();
     // The stored theme preference can only be honoured once settings are loaded.
     ApplyTheme();
 
@@ -185,6 +186,7 @@ bool MainWindow::Create(HINSTANCE instance, bool silent) {
     sidebar_.Attach(this);
     grid_.Attach(this);
     grid_.SyncCategoryId();
+    grid_.SyncShortcutIconTier();
 
     model_.SetChangeHandler([this] { OnModelChanged(); });
 
@@ -1241,6 +1243,10 @@ void MainWindow::UpdateTrayIcon(bool force) {
     tray_.SetTooltip(L"Gyp");
 }
 
+void MainWindow::UpdateIconBucket() {
+    iconPx_ = IconLoader::BucketForScale(model_.GetSettings().shortcutIconSize, scale_);
+}
+
 void MainWindow::RegisterGlobalHotkey() {
     if (!model_.GetSettings().hotkeyEnabled) return;
 
@@ -2020,6 +2026,7 @@ void MainWindow::ShowSettings() {
     values.hotkeyEnabled = model_.GetSettings().hotkeyEnabled;
     values.style = model_.GetSettings().style;
     values.opacity = model_.GetSettings().opacity;
+    values.shortcutIconSize = model_.GetSettings().shortcutIconSize;
     if (!ui::ShowSettingsPanel(window_, DWrite(), theme_, scale_, values)) {
         // Cancelled (or closed): put the previewed transparency back.
         ui::ApplyWindowOpacity(window_, model_.GetSettings().opacity);
@@ -2038,6 +2045,13 @@ void MainWindow::ShowSettings() {
         model_.GetSettings().style = values.style;
         ApplyTheme();
         UpdateLayout();
+        changed = true;
+    }
+    if (model_.GetSettings().shortcutIconSize != values.shortcutIconSize) {
+        model_.GetSettings().shortcutIconSize = values.shortcutIconSize;
+        UpdateIconBucket();
+        grid_.OnShortcutIconTierChanged(CurrentItems());
+        Repaint();
         changed = true;
     }
     if (model_.GetSettings().hideAfterLaunch != values.hideAfterLaunch) {
@@ -2364,7 +2378,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
     case WM_DPICHANGED: {
         dpi_ = HIWORD(wParam);
         scale_ = static_cast<float>(dpi_) / 96.0f;
-        iconPx_ = IconLoader::BucketForScale(scale_);
+        UpdateIconBucket();
         fonts_.Create(dwriteFactory_.Get(), scale_);
         const RECT* suggested = reinterpret_cast<const RECT*>(lParam);
         ::SetWindowPos(window_, nullptr, suggested->left, suggested->top,
@@ -2372,6 +2386,7 @@ LRESULT MainWindow::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam) {
                        SWP_NOZORDER | SWP_NOACTIVATE);
         grid_.OnScaleChanged();
         UpdateLayout();
+        grid_.QueueIconWarmup(CurrentItems());
         Repaint();
         return 0;
     }

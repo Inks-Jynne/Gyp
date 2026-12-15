@@ -27,26 +27,30 @@ constexpr float kWidth = 478.0f;
 constexpr float kPad = 22.0f;
 constexpr float kButtonW = 74.0f;
 constexpr float kButtonH = 30.0f;
-constexpr float kPanelHeight = 452.0f;
+constexpr float kPanelHeight = 478.0f;
 
 // Explicit vertical rhythm: a section label, then its rows.
-// Group 1 「外观」: mode, style and transparency share one column.
+// Group 1 (appearance): mode, style, transparency and shortcut icon size.
 constexpr float kYAppearance = 52.0f;
 constexpr float kYAppearanceRow = 76.0f;
 constexpr float kYStyleRow = 112.0f;
 constexpr float kYOpacityRow = 152.0f;
+constexpr float kYShortcutSizeRow = 188.0f;   // segmented small / standard / large
 // Row label column and the shared control origin.
 constexpr float kRowLabelX = 22.0f;
-constexpr float kRowControlX = 104.0f;
+constexpr float kRowControlX = 132.0f;   // also fits the 8-character size label
 // Group 2 「启动与运行」
-constexpr float kYStartup = 200.0f;
-constexpr float kYStartupRow1 = 222.0f;
-constexpr float kYStartupRow2 = 250.0f;
-constexpr float kYStartupRow3 = 278.0f;
+constexpr float kYStartup = 234.0f;
+constexpr float kYStartupRow1 = 256.0f;
+constexpr float kYStartupRow2 = 284.0f;
+constexpr float kYStartupRow3 = 312.0f;
 // Group 3 「全局热键」
-constexpr float kYHotkey = 320.0f;
-constexpr float kYHotkeyRow = 342.0f;
-constexpr float kYButtons = 394.0f;
+constexpr float kYHotkey = 354.0f;
+constexpr float kYHotkeyRow = 376.0f;
+constexpr float kYButtons = 426.0f;
+// Three equal segments of one radio-style control (one Tab stop).
+constexpr float kIconSegmentW = 60.0f;
+constexpr float kIconSegmentH = 28.0f;
 
 enum Id {
     kNone = 0,
@@ -57,6 +61,10 @@ enum Id {
     kStyleGlass = 5,
     kStyleLavender = 6,
     kStyleJelly = 20,
+    kShortcutSmall = 21,
+    kShortcutStandard = 22,
+    kShortcutLarge = 23,
+    kShortcutGroup = 24,   // pseudo id used only by the Tab order
     kAutoStart = 7,
     kHideAfterLaunch = 8,
     kHotkeyEnabled = 9,
@@ -143,10 +151,10 @@ void BuildSlots(Panel& p) {
     add(kThemeLight, kRowControlX + 96.0f, kYAppearanceRow, 74.0f, rowH);
     add(kThemeDark, kRowControlX + 170.0f, kYAppearanceRow, 74.0f, rowH);
 
-    add(kStyleClassic, kRowControlX, kYStyleRow, 66.0f, rowH);
-    add(kStyleGlass, kRowControlX + 66.0f, kYStyleRow, 88.0f, rowH);
-    add(kStyleLavender, kRowControlX + 154.0f, kYStyleRow, 88.0f, rowH);
-    add(kStyleJelly, kRowControlX + 242.0f, kYStyleRow, 84.0f, rowH);
+    add(kStyleClassic, kRowControlX, kYStyleRow, 64.0f, rowH);
+    add(kStyleGlass, kRowControlX + 64.0f, kYStyleRow, 84.0f, rowH);
+    add(kStyleLavender, kRowControlX + 148.0f, kYStyleRow, 84.0f, rowH);
+    add(kStyleJelly, kRowControlX + 232.0f, kYStyleRow, 80.0f, rowH);
 
     add(kAutoStart, kPad, kYStartupRow1, 180.0f, rowH);
     add(kHideAfterLaunch, kPad, kYStartupRow2, 264.0f, rowH);
@@ -157,6 +165,12 @@ void BuildSlots(Panel& p) {
 
     add(kOpacitySlider, kRowControlX, kYOpacityRow - 4.0f, 186.0f, 32.0f);
     add(kOpacityField, kRowControlX + 200.0f, kYOpacityRow - 3.0f, 52.0f, 32.0f);
+
+    // Shortcut icon size: small / standard / large, three equal-width segments.
+    const float segY = kYShortcutSizeRow - 1.0f;
+    add(kShortcutSmall, kRowControlX, segY, kIconSegmentW, kIconSegmentH);
+    add(kShortcutStandard, kRowControlX + kIconSegmentW, segY, kIconSegmentW, kIconSegmentH);
+    add(kShortcutLarge, kRowControlX + 2.0f * kIconSegmentW, segY, kIconSegmentW, kIconSegmentH);
 
     add(kCheckUpdate, kPad, kYButtons, 96.0f, kButtonH);
     add(kCancel, kWidth - kPad - kButtonW - 6.0f, kYButtons, kButtonW, kButtonH);
@@ -216,7 +230,7 @@ void Paint(Panel& p) {
     const Theme& th = *p.theme;
     const SettingsValues& v = p.values;
 
-    ComPtr<ID2D1SolidColorBrush> panelB, borderB, textB, subB, accentB, fieldB, knobB, trackB;
+    ComPtr<ID2D1SolidColorBrush> panelB, borderB, textB, subB, accentB, fieldB, knobB, trackB, hoverB;
     const D2D1_COLOR_F panelColour = th.glass ? th.menuFill : th.menuBackground;
     t->CreateSolidColorBrush(panelColour, panelB.GetAddressOf());
     t->CreateSolidColorBrush(th.menuBorder, borderB.GetAddressOf());
@@ -228,7 +242,8 @@ void Paint(Panel& p) {
     t->CreateSolidColorBrush(th.dark ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.14f)
                                      : D2D1::ColorF(0.16f, 0.16f, 0.22f, 0.12f),
                             trackB.GetAddressOf());
-    if (!panelB || !borderB || !textB || !subB || !accentB || !fieldB || !knobB || !trackB) {
+    t->CreateSolidColorBrush(th.hover, hoverB.GetAddressOf());
+    if (!panelB || !borderB || !textB || !subB || !accentB || !fieldB || !knobB || !trackB || !hoverB) {
         t->EndDraw();
         return;
     }
@@ -307,6 +322,7 @@ void Paint(Panel& p) {
         rowLabel(kYAppearanceRow, L"\u989c\u8272\u6a21\u5f0f", 4);      // 颜色模式
         rowLabel(kYStyleRow, L"\u754c\u9762\u98ce\u683c", 4);           // 界面风格
         rowLabel(kYOpacityRow, L"\u7a97\u53e3\u900f\u660e\u5ea6", 5);  // 窗口透明度
+        rowLabel(kYShortcutSizeRow, L"\u5feb\u6377\u65b9\u5f0f\u56fe\u6807\u5927\u5c0f", 8);
     }
     const auto slotOf = [&](int id) -> const Slot& {
         static const Slot empty{};
@@ -391,6 +407,52 @@ void Paint(Panel& p) {
                          D2D1::RectF(slot.rect.right + 6 * s, slot.rect.top,
                                      slot.rect.right + 20 * s, slot.rect.bottom),
                          subB.Get());
+        }
+    }
+
+    // Shortcut icon size: one rounded track holding three equal segments. The
+    // chosen segment gets an accent pill; keyboard focus is a separate outline
+    // at the segment bounds with a visible gap around the pill.
+    {
+        const Slot* segSmall = FindSlot(p, kShortcutSmall);
+        const Slot* segStandard = FindSlot(p, kShortcutStandard);
+        const Slot* segLarge = FindSlot(p, kShortcutLarge);
+        if (segSmall && segStandard && segLarge) {
+            const D2D1_RECT_F track = D2D1::RectF(segSmall->rect.left, segSmall->rect.top,
+                                                  segLarge->rect.right, segLarge->rect.bottom);
+            t->FillRoundedRectangle(D2D1::RoundedRect(track, 8.0f * s, 8.0f * s), fieldB.Get());
+            t->DrawRoundedRectangle(D2D1::RoundedRect(track, 8.0f * s, 8.0f * s), borderB.Get(),
+                                    1.0f);
+            const auto segment = [&](const Slot& slot, const wchar_t* text, UINT32 len,
+                                     ShortcutIconSize tier) {
+                const bool on = v.shortcutIconSize == tier;
+                const bool focused = p.focused == slot.id;
+                const bool hot = p.hover == slot.id;
+                const float inset = 3.0f * s;
+                const D2D1_RECT_F pill = D2D1::RectF(slot.rect.left + inset, slot.rect.top + inset,
+                                                     slot.rect.right - inset, slot.rect.bottom - inset);
+                if (on) {
+                    t->FillRoundedRectangle(D2D1::RoundedRect(pill, 5.5f * s, 5.5f * s), accentB.Get());
+                } else if (hot) {
+                    t->FillRoundedRectangle(D2D1::RoundedRect(pill, 5.5f * s, 5.5f * s), hoverB.Get());
+                }
+                if (focused) {
+                    const float ringInset = 0.6f * s;
+                    const D2D1_RECT_F ring = D2D1::RectF(slot.rect.left + ringInset,
+                                                         slot.rect.top + ringInset,
+                                                         slot.rect.right - ringInset,
+                                                         slot.rect.bottom - ringInset);
+                    t->DrawRoundedRectangle(D2D1::RoundedRect(ring, 7.0f * s, 7.0f * s), accentB.Get(),
+                                            1.4f * s);
+                }
+                if (p.buttonFmt) {
+                    ID2D1Brush* ink = on ? (th.jelly ? textB.Get() : panelB.Get()) : textB.Get();
+                    t->DrawTextW(text, len, p.buttonFmt.Get(), slot.rect, ink);
+                }
+            };
+            segment(*segSmall, L"\u5c0f", 1, ShortcutIconSize::Small);
+            segment(*segStandard, L"\u6807\u51c6", 2, ShortcutIconSize::Standard);
+            segment(*segLarge, L"\u5927", 1, ShortcutIconSize::Large);
         }
     }
 
@@ -553,6 +615,9 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
         case kStyleGlass: p.values.style = 1; break;
         case kStyleLavender: p.values.style = 2; break;
         case kStyleJelly: p.values.style = 3; break;
+        case kShortcutSmall: p.values.shortcutIconSize = ShortcutIconSize::Small; break;
+        case kShortcutStandard: p.values.shortcutIconSize = ShortcutIconSize::Standard; break;
+        case kShortcutLarge: p.values.shortcutIconSize = ShortcutIconSize::Large; break;
         case kAutoStart: p.values.autoStart = !p.values.autoStart; break;
         case kHideAfterLaunch: p.values.hideAfterLaunch = !p.values.hideAfterLaunch; break;
         case kAutoInstallUpdate: p.values.autoInstallUpdate = !p.values.autoInstallUpdate; break;
@@ -640,26 +705,56 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
             p.done = true;
             return 0;
         }
+        // Arrow keys move between the three icon-size segments. Focus and
+        // selection travel together; Space (or Enter) on the focused segment
+        // confirms that option.
+        if (wParam == VK_LEFT || wParam == VK_RIGHT) {
+            int tier = -1;
+            if (p.focused == kShortcutSmall) tier = 0;
+            else if (p.focused == kShortcutStandard) tier = 1;
+            else if (p.focused == kShortcutLarge) tier = 2;
+            if (tier >= 0) {
+                const int step = (wParam == VK_LEFT) ? -1 : 1;
+                tier = std::clamp(tier + step, 0, 2);
+                p.values.shortcutIconSize = static_cast<ShortcutIconSize>(tier);
+                p.focused = kShortcutSmall + tier;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+        }
         if (wParam == VK_ESCAPE) {
             p.done = true;
             return 0;
         }
         if (wParam == VK_TAB) {
-            // Walk the panel top to bottom; Shift+Tab walks back.
+            // Walk the panel top to bottom; Shift+Tab walks back. The three
+            // icon-size segments are one stop: entering the group focuses the
+            // selected segment, leaving it moves to the next control.
             static const int order[] = {kThemeSystem,  kThemeLight,   kThemeDark,
                                         kStyleClassic, kStyleGlass,   kStyleLavender,
                                         kStyleJelly,
                                         kAutoStart,    kHideAfterLaunch, kAutoInstallUpdate, kHotkeyEnabled,
                                         kHotkeyField,  kOpacitySlider, kOpacityField,
+                                        kShortcutGroup,
                                         kCheckUpdate,  kOk,           kCancel};
             int current = -1;
+            int focused = p.focused;
+            if (focused == kShortcutSmall || focused == kShortcutStandard ||
+                focused == kShortcutLarge) {
+                focused = kShortcutGroup;
+            }
             for (int i = 0; i < static_cast<int>(std::size(order)); ++i) {
-                if (order[i] == p.focused) current = i;
+                if (order[i] == focused) current = i;
             }
             const int step = (::GetKeyState(VK_SHIFT) & 0x8000) ? -1 : 1;
             const int count = static_cast<int>(std::size(order));
             const int next = (current + step + count) % count;
-            p.focused = order[next];
+            int nextId = order[next];
+            if (nextId == kShortcutGroup) {
+                const int tier = std::clamp(static_cast<int>(p.values.shortcutIconSize), 0, 2);
+                nextId = kShortcutSmall + tier;
+            }
+            p.focused = nextId;
             ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }
@@ -672,6 +767,9 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam
             case kStyleGlass: p.values.style = 1; break;
             case kStyleLavender: p.values.style = 2; break;
             case kStyleJelly: p.values.style = 3; break;
+            case kShortcutSmall: p.values.shortcutIconSize = ShortcutIconSize::Small; break;
+            case kShortcutStandard: p.values.shortcutIconSize = ShortcutIconSize::Standard; break;
+            case kShortcutLarge: p.values.shortcutIconSize = ShortcutIconSize::Large; break;
             case kAutoStart: p.values.autoStart = !p.values.autoStart; break;
             case kHideAfterLaunch: p.values.hideAfterLaunch = !p.values.hideAfterLaunch; break;
             case kAutoInstallUpdate: p.values.autoInstallUpdate = !p.values.autoInstallUpdate; break;
@@ -784,8 +882,22 @@ bool ShowSettingsPanel(HWND owner, IDWriteFactory* dwrite, const Theme& theme, f
 
     RECT ownerRect{};
     if (!owner || !::GetWindowRect(owner, &ownerRect)) return false;
-    const int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
-    const int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - height) / 2;
+    int x = ownerRect.left + ((ownerRect.right - ownerRect.left) - width) / 2;
+    int y = ownerRect.top + ((ownerRect.bottom - ownerRect.top) - height) / 2;
+    // Keep the whole panel inside the work area of the owner's monitor. The extra
+    // row makes the panel taller, and at 125-200% DPI centring on a small window
+    // can otherwise push the bottom buttons off screen.
+    if (HMONITOR monitor = ::MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        if (::GetMonitorInfoW(monitor, &info)) {
+            const RECT& work = info.rcWork;
+            x = std::min(x, static_cast<int>(work.right) - width);
+            y = std::min(y, static_cast<int>(work.bottom) - height);
+            x = std::max(x, static_cast<int>(work.left));
+            y = std::max(y, static_cast<int>(work.top));
+        }
+    }
 
     HWND hwnd = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, L"Gyp.SettingsPanel", L"",
                                   WS_POPUP, x, y, width, height, owner, nullptr,

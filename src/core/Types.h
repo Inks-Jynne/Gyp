@@ -34,6 +34,42 @@ struct Category {
 
 // Persisted settings block (6.2). nextCategoryId / nextItemId are extra,
 // additive fields that keep ids unique and non-reused across deletions.
+
+// Shortcut icon size tiers. The values are an implementation detail; the
+// on-disk names are "small" / "standard" / "large" (see Store).
+enum class ShortcutIconSize { Small = 0, Standard = 1, Large = 2 };
+inline constexpr ShortcutIconSize kDefaultShortcutIconSize = ShortcutIconSize::Standard;
+
+// The single source of truth for the three tiers: icon box and grid cell size
+// in device-independent pixels. Grid layout, MainWindow::DisplayIconSize() and
+// the icon cache bucket all derive from this table.
+struct ShortcutIconMetrics {
+    float iconDip;
+    float cellDip;
+};
+constexpr ShortcutIconMetrics ShortcutIconMetricsFor(ShortcutIconSize size) {
+    switch (size) {
+    case ShortcutIconSize::Small: return {32.0f, 80.0f};
+    case ShortcutIconSize::Large: return {64.0f, 112.0f};
+    case ShortcutIconSize::Standard:
+    default: return {48.0f, 96.0f};
+    }
+}
+
+// Pixel-size buckets for decoded shortcut icons. Chosen from the tier's DIP
+// size times the display scale, rounding up to the next bucket so the bitmap is
+// never upscaled on screen. Examples: large at 150% -> 96 px, large at 200% ->
+// 128 px; small at 100% -> 32 px and at 125% -> 40 px.
+inline constexpr int kShortcutIconBuckets[] = {32, 40, 48, 64, 96, 128, 256};
+constexpr int ShortcutIconBucketFor(ShortcutIconSize size, float scale) {
+    if (!(scale > 0.0f)) scale = 1.0f;
+    const int target = static_cast<int>(ShortcutIconMetricsFor(size).iconDip * scale + 0.5f);
+    for (int bucket : kShortcutIconBuckets) {
+        if (target <= bucket) return bucket;
+    }
+    return kShortcutIconBuckets[6];
+}
+
 struct Settings {
     std::wstring hotkey = L"Alt+Q";  // display text, kept for older configs
     int hotkeyMods = 0;              // MOD_* flags actually registered
@@ -50,6 +86,7 @@ struct Settings {
     int sidebarWidth = 0;   // 0 = default width
     int style = 0;          // 0 = 经典, 1 = 弥散玻璃
     int opacity = 100;      // window opacity in percent (20 - 100)
+    ShortcutIconSize shortcutIconSize = ShortcutIconSize::Standard;
     std::wstring lastCategoryId;
     int nextCategoryId = 1;
     int nextItemId = 1;

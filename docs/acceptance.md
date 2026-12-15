@@ -79,3 +79,26 @@ Model: ids are unique and not reused
 | 编辑标签 / 编辑快捷方式：独立弹出窗口，控件字体为 975 圆体 | ✅ | docs/dlg-label.png、docs/dlg-item.png（`docs/screenshot-rename.png` 为已删除的内联输入框旧图） |
 
 > 本次回归在 100% 显示缩放下用窗口消息驱动完成；125% / 150% / 200% 的图标选档由 `GetSystemMetricsForDpi` 与 `BrandMark` 的像素换算保证，未做真机多 DPI 截图。
+
+## 快捷方式图标大小验收（1.0.10）
+
+三档由 `core/Types.h` 的 `ShortcutIconMetricsFor()` 统一定义；设置 → 外观 使用 `Gyp.SettingsPanel` 的三段单选（`小 / 标准 / 大`），值以 `small / standard / large` 存入 `settings.shortcutIconSize`。验收脚本 [tools/qa110.ps1](../tools/qa110.ps1) 全部在隔离 `GYP_DATA_DIR` 下驱动 `build/Release/Gyp.exe`。
+
+| 检查项 | 结果 | 证据与数值 |
+|---|---|---|
+| 旧配置缺少字段默认「标准」 | ✅ | 无 `shortcutIconSize` 的夹具打开设置测得选中段为索引 1（标准）；`GypTests` 同步覆盖 |
+| 三档分别保存并重启 | ✅ | 小 → `"small"`、标准 → `"standard"`、大 → `"large"`；每次重启后设置选中态与网格几何均保持（`qa110-grid-after-ok-small.png`、`qa110-grid-after-restart-standard.png`、`qa110-grid-after-restart-large.png`） |
+| 非法类型 / 未知值回退 | ✅ | 核心测试覆盖 `2`、`"huge"`、`"Standard"`、`" small"`、`true`、`null`、`{}`、`[]`、`1.5`；界面测试用数字 `2` 与 `"huge"` 显示为「标准」，下次保存归一化为 `"standard"`，其余设置（opacity）与分类保留 |
+| 取消 / Esc / 未确认关闭不提交 | ✅ | 选「大」后点取消：`data.json` 逐字节不变、仍为 `small`、重开设置仍选「小」；选「标准」后按 Esc 同样保持 `small` |
+| 面板选中态即时更新，确定后才应用主窗口 | ✅ | `Get-SelectedTier` 按三枚药丸内部的色度判定；ok 后立即截图测得小档 6 列 |
+| 键盘：三段为一个 Tab 停靠点 | ✅ | 15 次 Tab 从无色焦点进入已选中的「标准」；`→` 选中「大」，`←` 两次选中「小」，`Space` 确认；再按 Tab 离开段落、`Space` 激活下一控件「检查更新」（更新窗口打开）。`docs/qa110-settings-focus-standard.png`、`docs/qa110-settings-keyboard-large.png` |
+| 新行对齐与面板布局 | ✅ | 标签「快捷方式图标大小」与控件共用 x=132 DIP 对齐线，三段各 60 DIP；面板 478×478 DIP，启动/热键分组和底部按钮同步下移；浅色、经典深色、冰浅紫深色、冰果冻浅色截图均无重叠（`qa110-settings-*.png`） |
+| 100%（720×480）三档网格几何 | ✅ | 扫描首行图标中心线：小 6 列、中心距 84 px（80+4）、图标盒 ≤32 px；标准 5 列、中心距 100 px（96+4）、≤48 px；大 5 列、中心距 116 px（112+4）、≤64 px。`docs/qa110-tiers-compare.png` |
+| 最小窗口 480×320 三档 | ✅ | 首行列数：小 4（pitch 84）、标准 3（pitch 100）、大 2（pitch 116）；长中文 / 中英混排名称按原字号两行省略。`docs/qa110-min-{small,standard,large}.png` |
+| 点击启动、右键菜单、方向键、拖拽、切换分类 | ✅ | 三档分别用 `.cmd` 夹具写回启动序号：点击首项启动 1；右方向 + 下方向选中下一行（小档第 7 项、标准/大档第 6 项），Enter 启动正确项；右键打开项菜单、Esc 关闭；首项拖到第三格后顺序变为 i2,i3,i1；切到「设计素材」点击首项启动 901。三档共 21 项断言全部通过 |
+| 保留选中项与浏览位置 | ✅ | 标准档滚轮 240 px 后可见首项为第 11 项，选中第 15 项；确定切到大档后首项仍为第 11 项（保持 -40 px 偏移）、Enter 仍启动第 15 项；再切到小档，选中项仍为第 11 项，滚动夹紧到合法底部（y=100 命中第 7 项而非第 13 项）。`docs/qa110-anchor-{standard,large,small}.png` |
+| 300 条目的快速 小 → 大 → 标准 | ✅ | 每次确定到面板关闭且主窗口响应 `WM_NULL` 用时 320 / 254 / 290 ms（含脚本消息间隔）；最终 `data.json` 为 `standard`、重开设置选中标准、首行测量为标准档 5 列、重启后仍为标准 |
+| 图标缓存与 DPI 桶 | ✅ | `GypTests` 断言：小 100%→32、125%→40、150%→48、200%→64；标准 48/64/96/96；大 64/96/96/128（命中需求示例 150% 大档 96、200% 大档 128）；缓存键仍为 `itemId@px`，可见项请求 `priority=true` 入队最前 |
+| 核心测试 | ✅ | `GypTests` 202 项检查、0 失败（新增档位表、桶、JSON 往返、缺省、9 种非法值共 84 项相关断言） |
+
+> 说明：本机桌面为 **1920×1080 @ 96 DPI**，因此所有三档截图与几何测量均在 100% 下完成。125% / 150% / 200% 的缓存桶取值由核心测试直接断言；设置面板 478 DIP 高在 200% 下为 956 px，仍小于 1032 px 工作区高度，且新增了工作区夹紧，但真机高 DPI 逐档截图未在本环境执行。
