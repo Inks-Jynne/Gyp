@@ -122,8 +122,10 @@ Theme Theme::Detect(int mode, int style) {
             theme.glassFill = ColorFromHex(0xFFFFFF, 0.22f);
             theme.glassStroke = ColorFromHex(0xFFFFFF, 0.55f);
             theme.glassSheen = ColorFromHex(0xFFFFFF, 0.85f);
-            theme.tileHover = ColorFromHex(0xFFFFFF, 0.55f);
-            theme.tilePress = ColorFromHex(0xFFFFFF, 0.78f);
+            // A cool, quiet tile instead of a bright white card: on pale glass a
+            // white tile framed round transparent icons like a thick white edge.
+            theme.tileHover = ColorFromHex(0x7C9BC4, 0.20f);
+            theme.tilePress = ColorFromHex(0x6B8DBB, 0.30f);
             theme.menuFill = ColorFromHex(0xFBFCFE, 0.96f);
             theme.glassReflection = ColorFromHex(0xFFFFFF, 0.55f);
         }

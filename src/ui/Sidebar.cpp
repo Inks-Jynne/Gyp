@@ -77,6 +77,10 @@ void Sidebar::ClampScroll() {
 void Sidebar::SnapToLayout() {
     scroll_ = scrollTarget_;
     selStretch_ = 0.0f;
+    accentY_ = -1.0f;
+    accentStretch_ = 0.0f;
+    accentScale_ = 1.0f;
+    lastAccentTick_ = 0;
     rowShift_.clear();
     if (owner_) {
         const int current = owner_->CurrentCategoryIndex();
@@ -237,6 +241,16 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
                 : 0.0f;
         selY_ = RowTop(currentIndex) + seedShift;
         selStretch_ = 0.0f;
+    }
+    if (currentIndex >= 0 && accentY_ < 0.0f) {
+        const float seedShift =
+            rowShift_.count(categories[static_cast<size_t>(currentIndex)].id)
+                ? rowShift_[categories[static_cast<size_t>(currentIndex)].id]
+                : 0.0f;
+        accentY_ = RowTop(currentIndex) + RowHeight() * 0.5f + seedShift;
+        accentStretch_ = 0.0f;
+        accentScale_ = 1.0f;
+        lastAccentTick_ = ::GetTickCount64();
     }
 
     const bool pillHidden =
@@ -436,17 +450,32 @@ void Sidebar::Paint(ID2D1RenderTarget* target, const TextFormats& fonts) {
                 }
             }
 
-            if (accentBrush) {
-                const float barWidth = 3.0f * scale;
-                const float barHeight = 16.0f * scale;
-                const float barX = pill.left + 3.0f * scale;
-                const float barY = (top + bottom) * 0.5f - barHeight * 0.5f;
-                target->FillRoundedRectangle(
-                    D2D1::RoundedRect(D2D1::RectF(barX, barY, barX + barWidth, barY + barHeight),
-                                      barWidth * 0.5f, barWidth * 0.5f),
-                    accentBrush.Get());
-            }
         }
+    }
+
+    // Accent bar: a soft droplet with its own eased motion. It glides to the new
+    // row like a tab indicator, stretches along the travel direction while moving,
+    // and pulses in size (uniform scale) on every tab switch before relaxing to
+    // its resting 3 x 16 DIP size without any spring bounce.
+    if (currentIndex >= 0 && accentY_ >= 0.0f && accentBrush && !pillHidden) {
+        const float barScale = std::clamp(accentScale_, 0.82f, 1.45f);
+        const float baseWidth = 3.0f * scale;
+        const float barWidth = baseWidth * barScale;
+        const float restHeight = 16.0f * scale * barScale;
+        const float barHeight = restHeight +
+                                std::clamp(accentStretch_, 0.0f, 10.0f * scale) * barScale;
+        // Scale around the resting bar's centre so growth is symmetric and the
+        // left ink edge stays put at rest.
+        const float centerX = rect_.left + kSidePadding * scale + 3.0f * scale + baseWidth * 0.5f;
+        const float barX = centerX - barWidth * 0.5f;
+        const float barTop = std::clamp(accentY_ - barHeight * 0.5f,
+                                        areaTop + 1.0f * scale,
+                                        std::max(areaTop + 1.0f * scale,
+                                                 areaBottom - barHeight - 1.0f * scale));
+        target->FillRoundedRectangle(
+            D2D1::RoundedRect(D2D1::RectF(barX, barTop, barX + barWidth, barTop + barHeight),
+                              barWidth * 0.5f, barWidth * 0.5f),
+            accentBrush.Get());
     }
 
     for (int i = 0; i < count; ++i) {
@@ -631,9 +660,13 @@ bool Sidebar::Animate(float dtSeconds) {
         selTo_ = selY_;
         selTravel_ = 0.0f;
         selStretch_ = 0.0f;
+        accentY_ = -1.0f;
+        accentStretch_ = 0.0f;
+        accentScale_ = 1.0f;
     }
     UpdatePill();
     if (std::fabs(selTo_ - selY_) > 0.4f) active = true;
+    if (AnimateAccentBar()) active = true;
 
     if (dragging_ && !dragSettling_) {
         // A short, critically damped follow: the card trails the pointer by a few
@@ -786,6 +819,66 @@ void Sidebar::UpdatePill() {
     const float remaining = std::fabs(target - selY_);
     selTravel_ = std::clamp(remaining / RowHeight(), 0.0f, 1.0f);
     selStretch_ = remaining < 0.6f ? 0.0f : std::min(8.0f * Scale(), remaining * 0.45f);
+}
+
+bool Sidebar::AnimateAccentBar() {
+    if (!owner_) return false;
+    const auto& categories = owner_->Categories();
+    const int current = owner_->CurrentCategoryIndex();
+    if (current < 0 || current >= static_cast<int>(categories.size())) return false;
+    const std::wstring& categoryId = categories[static_cast<size_t>(current)].id;
+    const auto shiftIt = rowShift_.find(categoryId);
+    const float shift = shiftIt != rowShift_.end() ? shiftIt->second : 0.0f;
+    const float target = RowTop(current) + RowHeight() * 0.5f + shift;
+    const ULONGLONG now = ::GetTickCount64();
+    if (accentY_ < 0.0f) {
+        accentY_ = target;
+        accentStretch_ = 0.0f;
+        accentScale_ = 1.0f;
+        lastAccentTick_ = now;
+        return false;
+    }
+    // Rows in motion (drag/reorder/scroll) move the indicator rigidly with them.
+    if (dragging_ || dragSettling_ || std::fabs(shift) > 0.1f) {
+        accentY_ = target;
+        accentStretch_ = 0.0f;
+        accentScale_ = 1.0f;
+        lastAccentTick_ = now;
+        return false;
+    }
+    if (now == lastAccentTick_) {
+        return std::fabs(target - accentY_) > 0.1f || accentStretch_ > 0.04f ||
+               std::fabs(accentScale_ - 1.0f) > 0.002f;
+    }
+    const float dt = std::clamp(static_cast<float>(now - lastAccentTick_) / 1000.0f, 0.0f, 0.05f);
+    lastAccentTick_ = now;
+
+    // Plain ease-out follow, no spring: position approaches the target
+    // monotonically and can never overshoot or rebound.
+    const float previousY = accentY_;
+    const float k = 1.0f - std::exp(-dt / 0.060f);
+    accentY_ += (target - accentY_) * k;
+    if (std::fabs(target - accentY_) < 0.15f) accentY_ = target;
+    const float speed = dt > 0.0f ? std::fabs(accentY_ - previousY) / dt : 0.0f;
+
+    // Stretch along the travel direction with speed, then relax quickly to the
+    // resting height. Both envelopes are monotonic: no shake or rebound.
+    const float stretchTarget = std::min(10.0f * Scale(), speed * 0.0048f);
+    const float stretchFollow = 1.0f - std::exp(-dt / 0.020f);
+    accentStretch_ += (stretchTarget - accentStretch_) * stretchFollow;
+    if (stretchTarget < 0.04f && accentStretch_ < 0.06f) accentStretch_ = 0.0f;
+
+    // Uniform scale: grows smoothly while a switch is in progress and relaxes
+    // back to 1 as the bar reaches its row. It is an exponential envelope, not
+    // a spring, so there is no overshoot bounce or ringing on rapid switches.
+    const float progress = std::clamp(std::fabs(target - accentY_) / std::max(1.0f, RowHeight()),
+                                      0.0f, 1.0f);
+    const float scaleTarget = 1.0f + 0.30f * progress;
+    accentScale_ += (scaleTarget - accentScale_) * (1.0f - std::exp(-dt / 0.030f));
+    if (progress <= 0.0f && accentScale_ < 1.003f) accentScale_ = 1.0f;
+
+    return std::fabs(target - accentY_) > 0.1f || accentStretch_ > 0.04f ||
+           std::fabs(accentScale_ - 1.0f) > 0.002f;
 }
 
 void Sidebar::OnMouseMove(POINT clientPt) {

@@ -105,7 +105,9 @@ std::wstring ItemLinkPath(const std::wstring& itemId) {
 }
 
 std::wstring IconCachePath(const std::wstring& itemId, int px) {
-    return Join(IconsDir(), itemId + L"@" + ToWide(px) + L".png");
+    // "v2" invalidates caches written while shell bitmaps were decoded as
+    // premultiplied alpha (those PNGs carried white anti-alias fringes).
+    return Join(IconsDir(), itemId + L"@" + ToWide(px) + L".v2.png");
 }
 
 bool EnsureDir(const std::wstring& dir) {

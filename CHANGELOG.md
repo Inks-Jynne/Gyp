@@ -2,6 +2,32 @@
 
 版本号对应 `CMakeLists.txt` 的 `project(Gyp VERSION …)` 与 `res/app.rc` 的 `VS_VERSION_INFO`。
 
+## 1.0.11
+
+### 图标加载与透明边缘修复
+
+- **去掉透明图标的白色毛边**：`IShellItemImageFactory` 返回的位图是 straight-alpha 32bpp BGRA，`IconLoader` 之前按 premultiplied alpha 交给 WIC，半透明边缘的 RGB 被错误截成白色，显示为白边/白晕。现在改用 `WICBitmapUseAlpha` 解码，再转换到 Direct2D 使用的预乘 PBGRA，透明边缘保留原本色相。
+- **缺失图标兜底**：系统图标查询失败（大体积 Electron 应用冷启动时曾偶发返回空）后，新增 `PrivateExtractIconsW` + WIC `CreateBitmapFromHICON` 从 exe/icon 资源直接提取指定尺寸，不再把一次失败永久记为该会话无图标。
+- **缓存代际升级**：图标缓存从 `itemId@<px>.png` 改为 `itemId@<px>.v2.png`，升级后不会复用旧版带白边的缓存；`IconLoader::Forget` 仍按条目清理全部新旧尺寸缓存。
+- **冰玻璃浅色悬停底**：悬停/按下高亮由高不透明度白色改为淡冷蓝灰（`#7C9BC4` 20% / `#6B8DBB` 30%），保留悬停反馈，同时避免透明圆形图标被看成带白框。
+
+### 侧栏分类指示条
+
+- 小竖条拥有独立的**缓出滑动**：从旧分类平滑移动到新分类，移动中按速度纵向拉伸并伴随整体缩放脉冲（静止 3 × 16 DIP；实测长距离切换峰值约 5 × 33 px @100%，回落后恢复 3 × 16 DIP）。
+- **无弹簧**：删除过冲、回弹和振铃，位置单调靠近目标行；连续快速切换沿用当前进度平滑收敛，最终停在最后选中的分类。拖拽排序、滚动列表和系统关闭动画时直接贴合目标位置。
+
+### 检查更新窗口
+
+- 修复「检查更新」面板按 `Esc` / `Enter` 无法关闭的问题：模态消息循环的 `IsDialogMessageW` 会把这两个键转成 `WM_COMMAND`（`IDCANCEL` / `IDOK`），面板过程原先只处理 `WM_KEYDOWN`，因此没有响应；现在两条路径都会关闭面板。
+
+### 验证
+
+- `GypTests`：**204 项检查、0 失败**（新增 2 项图标缓存 v2 路径断言）。
+- `qa108.ps1 -Scenario all`：通过，0 失败。
+- `qa109.ps1 -Scenario all`：通过，0 失败；修正脚本中设置面板「检查更新」的旧坐标（394→426 DIP），并新增 Esc 关闭更新面板断言。
+- `qa110.ps1`：`tiers`、`settings`、`functional`、`anchor`、`minimal`、`stress`、`themes` 全部通过，0 失败；`settings` 场景改为用 Esc 关闭更新面板。
+- 新增 `qa111.ps1`：`motion`、`panelkeys`、`icons` 全部通过，0 失败。`motion` 校验指示条无过冲、单调移动、缩放拉伸、约 0.44 s 内回稳及快速切换；`panelkeys` 校验 Esc/Enter 关闭更新面板；`icons` 校验本机真实目标的 v2 缓存、48×48 尺寸与 Clash Verge 低 alpha 边缘色相。
+- 说明：实际桌面为 1920×1080 @ 96 DPI；高 DPI 布局仍由统一缩放与桶值单测覆盖，未做真机高 DPI 截图。
 
 ## 1.0.10
 

@@ -117,11 +117,34 @@ bool SavePngToDisk(IWICImagingFactory* wic, const std::wstring& path, const Icon
 std::shared_ptr<IconPixels> PixelsFromHBITMAP(IWICImagingFactory* wic, HBITMAP bitmap) {
     if (!wic || !bitmap) return nullptr;
     ComPtr<IWICBitmap> wicBitmap;
-    if (FAILED(wic->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapUsePremultipliedAlpha,
-                                            &wicBitmap))) {
+    // IShellItemImageFactory hands back straight-alpha 32bpp BGRA. Treating it
+    // as premultiplied clips anti-aliased edges to white (a visible white halo
+    // around transparent icons). WIC premultiplies it correctly on the way to
+    // the PBGRA icon surface.
+    if (FAILED(wic->CreateBitmapFromHBITMAP(bitmap, nullptr, WICBitmapUseAlpha, &wicBitmap))) {
         return nullptr;
     }
     return PixelsFromWicBitmap(wic, wicBitmap.Get());
+}
+
+// Fallback for executables whose shell image lookup transiently fails (large
+// Electron launchers have been observed returning no bitmap on a cold start):
+// read the icon resource straight out of the file at the requested size.
+std::shared_ptr<IconPixels> PixelsFromIconResource(IWICImagingFactory* wic,
+                                                   const std::wstring& file, int px) {
+    if (!wic || file.empty() || px <= 0 || !paths::FileExists(file)) return nullptr;
+    HICON icon = nullptr;
+    UINT iconId = 0;
+    if (::PrivateExtractIconsW(file.c_str(), 0, px, px, &icon, &iconId, 1, 0) == 0 || !icon) {
+        return nullptr;
+    }
+    std::shared_ptr<IconPixels> pixels;
+    ComPtr<IWICBitmap> wicBitmap;
+    if (SUCCEEDED(wic->CreateBitmapFromHICON(icon, &wicBitmap)) && wicBitmap) {
+        pixels = PixelsFromWicBitmap(wic, wicBitmap.Get());
+    }
+    ::DestroyIcon(icon);
+    return pixels;
 }
 
 HBITMAP ImageForParsingName(const std::wstring& path, int px) {
@@ -248,10 +271,20 @@ std::shared_ptr<IconPixels> ExtractIcon(const IconLoader::Request& request) {
         bitmap = ImageForParsingName(request.target, request.px);
         if (!bitmap) bitmap = ImageForShortcut( request.target, request.px);
     }
-    if (!bitmap) return nullptr;
-
-    auto pixels = PixelsFromHBITMAP(wic.Get(), bitmap);
-    ::DeleteObject(bitmap);
+    std::shared_ptr<IconPixels> pixels;
+    if (bitmap) {
+        pixels = PixelsFromHBITMAP(wic.Get(), bitmap);
+        ::DeleteObject(bitmap);
+    }
+    if (!pixels && !request.iconPath.empty()) {
+        pixels = PixelsFromIconResource(wic.Get(), request.iconPath, request.px);
+    }
+    if (!pixels && !request.target.empty()) {
+        pixels = PixelsFromIconResource(wic.Get(), request.target, request.px);
+    }
+    if (!pixels && request.kind == kKindLink) {
+        pixels = PixelsFromIconResource(wic.Get(), request.linkPath, request.px);
+    }
     return pixels;
 }
 

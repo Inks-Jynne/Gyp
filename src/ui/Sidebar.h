@@ -87,6 +87,13 @@ private:
     // Animated selection pill: slides between rows and stretches while moving.
     float selY_ = -1.0f;
     float selStretch_ = 0.0f;
+    // The little accent bar eases after the capsule without overshooting: it
+    // elongates while it travels and pulses in size, then settles cleanly.
+    bool AnimateAccentBar();
+    float accentY_ = -1.0f;           // centre y in client coords
+    float accentStretch_ = 0.0f;      // extra height in DIP-scaled px while moving
+    float accentScale_ = 1.0f;        // uniform scale of the droplet (rest = 1)
+    ULONGLONG lastAccentTick_ = 0;
     // Clock-driven tween state: independent of the animation timer, so a rapid
     // switch can never leave the pill stranded between two rows.
     // Brush cache: D2D resource creation every frame was the source of the

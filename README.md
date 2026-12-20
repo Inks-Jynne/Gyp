@@ -25,7 +25,9 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 - 四款界面风格：**经典 / 冰玻璃 / 冰浅紫 / 冰果冻**，与「跟随系统 / 浅色 / 深色」正交组合。
 - 窗口透明度 20–100% 可调（滑条 + 数字输入），即时预览。
 - **快捷方式图标大小**：设置 → 外观 可选 小（32 DIP 图标 / 80 DIP 网格）、标准（48 / 96，默认）、大（64 / 112），确定后全局立即生效；切换时按条目 ID 保留选中项与浏览位置，图标按档位与 DPI 选择 32–256 px 缓存桶。
-- 所有弹层（菜单、设置、关于、编辑面板）都是自绘并跟随主题，无系统提示音。
+- **侧栏分类切换动效**：选中指示条平滑缓出滑动并随行程缩放/纵向拉伸，到达后回稳；无弹簧过冲或回弹。
+- **图标边缘**：透明图标按正确 alpha 解码，不产生白色毛边；系统图标查询失败时从 exe 资源兜底提取。
+- 所有弹层（菜单、设置、关于、编辑面板）都是自绘并跟随主题，无系统提示音；「检查更新」窗口按 `Esc` / `Enter` 关闭。
 
 **更新**
 
@@ -72,6 +74,12 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 
 键盘：`Tab` 进入或离开三段控件，`←` / `→` 切换 小 / 标准 / 大，`Space` 确认焦点所在的段；`Esc` 或「取消」不保存候选档位。
 
+### 侧栏指示条与图标显示
+
+分类指示条改为独立缓出滑动：移动时按速度拉长并整体缩放，静止时恢复 3 × 16 DIP，没有弹簧回弹；见 [动效抽帧](docs/qa111-accent-motion.png)。图标解码按 straight alpha 转预乘，透明边缘保留原本色相，不出现白晕；[44 个真实图标在深色背景上的检查图](docs/qa111-icons-dark.png)。
+
+冰玻璃浅色主题的悬停高亮改为淡冷蓝灰：[静止状态](docs/qa111-clash-rest.png) / [悬停状态](docs/qa111-clash-hover.png)。
+
 ## 标识
 
 标识是两片错叠的**冰蓝与浅紫玻璃卡片**，呼应分类与快捷方式：前片微微卷起，后片的轮廓穿过重叠处，形成一条弯曲的折射线。小尺寸版放大了主体，也加深了两片之间的边界。
@@ -82,7 +90,7 @@ C++20 · Win32 自绘 · Direct2D / DirectWrite · WIC · Shell COM · 无 UI �
 
 ## 快速开始
 
-1. 从 [Releases](../../releases) 下载 `Gyp-1.0.10-win64.zip`，解压到任意文件夹。
+1. 从 [Releases](../../releases) 下载 `Gyp-1.0.11-win64.zip`，解压到任意文件夹。
 2. 双击 `Gyp.exe`。首次启动会自动创建「常用」分类，数据写在 `%APPDATA%\Gyp\data.json`。
 3. 把快捷方式拖进窗口，或右键空白处添加。
 
@@ -103,7 +111,7 @@ cmake --build build --config Release
 ```powershell
 cmake --build build --config Release --target GypTests
 ctest --test-dir build -C Release --output-on-failure
-# 202 checks, 0 failures
+# 204 checks, 0 failures
 ```
 
 ## 数据与备份
@@ -143,7 +151,7 @@ src/
 └─ platform/   ShellLink  Launcher  IconLoader  DropTarget  Hotkey  AutoStart
 res/           app.rc  app.manifest（PerMonitorV2 + asInvoker + comctl32 v6）  app.ico  brand/mark-*.png（品牌标识帧）
 design/        layered-glass/：双层液态玻璃标识源文件（1024 PNG、10 档 ICO、预览）
-tools/         make-logo.ps1（生成标识帧与 app.ico）  seed-demo.ps1  capture.ps1  qa109.ps1  qa110.ps1（开发脚本，不参与编译）
+tools/         make-logo.ps1（生成标识帧与 app.ico）  seed-demo.ps1  capture.ps1  qa109.ps1  qa110.ps1  qa111.ps1（开发脚本，不参与编译）
 tests/         test_core.cpp
 docs/          截图与验收记录
 ```
@@ -152,7 +160,7 @@ docs/          截图与验收记录
 
 - **收纳**：`.lnk` 不是只记目标路径，而是把快捷方式文件本身复制成 `links/{id}.lnk`，之后用 `IShellLinkW + IPersistFile` 读目标（不调 `Resolve`，避免弹“查找目标”）。非 `.lnk` 记为 `path`。
 - **启动**：统一 `ShellExecuteExW`；管理员用 `runas`，用户取消 UAC（`ERROR_CANCELLED`）静默退出。清单声明 `asInvoker`，保证能接收资源管理器拖放。
-- **图标**：两个后台线程 + 内存/磁盘双层缓存；`.lnk` 先 `GetIconLocation`，再 `IShellItemImageFactory`，全失败才回退快捷方式本身。
+- **图标**：两个后台线程 + 内存/磁盘双层缓存；`.lnk` 先 `GetIconLocation`，再 `IShellItemImageFactory`，全失败才回退快捷方式本身。系统位图按 straight alpha 解码为预乘 PBGRA；系统查询失败时用 `PrivateExtractIconsW` 直接从 exe/icon 资源兜底；缓存文件以 `.v2.png` 结尾，避免复用旧版错误透明度的缓存。
 - **图标大小**：三档（32/80、48/96、64/112 DIP）由 `core/Types.h` 一张表驱动 Grid、图标绘制与缓存桶；桶按「档位 DIP × DPI」向上取整（32 / 40 / 48 / 64 / 96 / 128 / 256 px），可见项优先入队，切换档位后按新桶重新请求。
 - **窗口**：保留 `WS_THICKFRAME|WS_CAPTION`，在 `WM_NCCALCSIZE` 里把客户区扩到整窗（保留系统阴影 / 贴靠 / Win11 圆角），`WM_NCHITTEST` 自定标题与八向缩放。
 - **渲染**：`ID2D1HwndRenderTarget` 只在 `WM_PAINT` 绘制；动效期间 16 ms 定时器驱动，结束即停，空闲 CPU 约 0%。`D2DERR_RECREATE_TARGET` 时整组设备资源重建。

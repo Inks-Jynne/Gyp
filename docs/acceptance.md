@@ -102,3 +102,58 @@ Model: ids are unique and not reused
 | 核心测试 | ✅ | `GypTests` 202 项检查、0 失败（新增档位表、桶、JSON 往返、缺省、9 种非法值共 84 项相关断言） |
 
 > 说明：本机桌面为 **1920×1080 @ 96 DPI**，因此所有三档截图与几何测量均在 100% 下完成。125% / 150% / 200% 的缓存桶取值由核心测试直接断言；设置面板 478 DIP 高在 200% 下为 956 px，仍小于 1032 px 工作区高度，且新增了工作区夹紧，但真机高 DPI 逐档截图未在本环境执行。
+
+## 1.0.11 回归测试与修复验收
+
+本轮以发布构建 `build/Release/Gyp.exe` 做全量回归：核心单测 204 项；界面/交互脚本 `qa108`、`qa109`、`qa110`、`qa111` 共 **186 项断言，0 失败**。所有 QA 脚本只使用隔离的 `GYP_DATA_DIR`，不读不写用户的 `%APPDATA%\Gyp`。
+
+### 发现并修复的问题
+
+| 问题 | 根因 | 修复 | 证据 |
+|---|---|---|---|
+| Antigravity 等个别应用没有图标 | 冷启动时系统图标查询偶发返回空；Gyp 把失败永久记入该会话且没有磁盘缓存 | 增加 `PrivateExtractIconsW` + `CreateBitmapFromHICON` 资源兜底；缓存代际升级为 `*.v2.png` | `qa111 -Scenario icons`：6 个真实目标全部生成 48×48 缓存；44 个真实图标均存在；`docs/qa111-icons-dark.png` |
+| 部分图标有白色毛边/白晕 | `IShellItemImageFactory` 返回 straight-alpha BGRA，被按 premultiplied 解释，低 alpha 边缘被截成纯白 | `PixelsFromHBITMAP` 改用 `WICBitmapUseAlpha`，随后正常转预乘 PBGRA | 修复前 Clash 边缘 `(12,2)=(255,255,255,a27)`；修复后 `(254,236,245,a27)`，保留粉色相；`qa111` 断言通过 |
+| 冰玻璃浅色主题悬停时圆图标像带白框 | 浅色玻璃的悬停底为高不透明度白色 | 改为淡冷蓝灰（`#7C9BC4` 20% / `#6B8DBB` 30%） | `docs/qa111-clash-rest.png`、`docs/qa111-clash-hover.png`；`qa110 -Scenario settings` 截图回归通过 |
+| 检查更新窗口按 Esc / Enter 无法关闭 | `IsDialogMessageW` 把 Esc/Enter 转成 `WM_COMMAND IDCANCEL/IDOK`，面板过程未处理 `WM_COMMAND` | 增加 `WM_COMMAND` 分支，两条消息路径都关闭面板 | `qa109` 新增 `Esc closes the update panel`（浅/深色各 1 项）；`qa111 -Scenario panelkeys` Esc/Enter 各关闭一次，8 项断言通过 |
+| `qa109.ps1` 对话框场景点击不到「检查更新」 | 1.0.10 设置面板新增图标大小行后按钮下移到 y=426 DIP，脚本仍点旧的 394 DIP | 更新脚本坐标并补充关闭断言 | `qa109 -Scenario all` 18 项通过，0 失败 |
+
+### 新功能验收
+
+#### 侧栏指示条动效（`qa111 -Scenario motion`，10 项通过）
+
+- 使用经典浅色 720×480 隔离夹具与 9 个分类，连续抓取 36 帧（约 16 ms/帧）。
+- 长距离切换（第 1 行 → 第 9 行）：指示条峰值约 **5 × 33 px**（含纵向拉伸与整体缩放；静止 3 × 16 DIP = 3 × 16 px），最后回落到 **3 × 16 px**。
+- **无弹簧过冲**：指示条中心最大值 353.5 px，目标行中心 354 px；单调靠近目标，无回弹/振铃；800 ms 内到达并回稳。
+- 快速连续切换 7 次后：窗口可响应；指示条停在最后选中的第 3 行（中心 137.5 px，期望 138 px），`data.json` 的 `lastCategoryId` 为 `c3`。
+- 抽帧：[qa111-accent-motion.png](qa111-accent-motion.png)；回稳截图：[qa111-accent-rapid-final.png](qa111-accent-rapid-final.png)。
+
+#### 检查更新键盘关闭（`qa111 -Scenario panelkeys`，8 项通过）
+
+- 打开设置 → 点击「检查更新」→ 更新窗口出现 → 发 `Esc` → `Gyp.UpdatePanel` 销毁；主窗口 `WM_NULL` 响应。
+- 重复上述流程改用 `Enter`（VK_RETURN）→ 同样关闭并保持主窗口响应。
+
+#### 真实图标健康检查（`qa111 -Scenario icons`，16 项通过）
+
+- 夹具包含本机 6 个真实目标：Antigravity、Clash Verge、Typora、DeepSeek Harness、Visual Studio Code、DeskBox（自定义 `.ico`）。
+- 全部生成 `iXXX@48.v2.png`，均为 48×48；旧式未带版本的缓存文件数量为 0。
+- Clash Verge 边缘 `(12,2)=(254,236,245,a27)`、`(13,2)=(251,175,211,a147)`：低 alpha 保留色相且 alpha 由外到内平滑递增，无纯白毛边。
+
+### 全量回归结果
+
+| 脚本 / 场景 | 断言通过 | 失败 | 覆盖 |
+|---|---:|---:|---|
+| `GypTests` | 204 | 0 | 模型、持久化、备份恢复、防抖、ID、路径、容错、保存失败、图标大小档位、缓存 v2 路径 |
+| `qa108.ps1 -Scenario all` | 29 | 0 | 保存失败重试、网格拖拽校验、编辑面板 Enter/校验、滚动记忆、只读未来版本、视觉主题 |
+| `qa109.ps1 -Scenario all` | 18 | 0 | 8 主题标题标识、浅/深色关于窗口、检查更新窗口、Esc 关闭 |
+| `qa110.ps1 -Scenario tiers` | 9 | 0 | 三档图标网格几何扫描 |
+| `qa110.ps1 -Scenario settings` | 37 | 0 | 默认/键盘/鼠标/OK/Cancel/Esc/重启/非法值回退、Esc 关闭更新窗口 |
+| `qa110.ps1 -Scenario functional` | 21 | 0 | 三档点击启动、右键、方向键、拖拽换位、切分类 |
+| `qa110.ps1 -Scenario anchor` | 9 | 0 | 档位切换保留选中项/首项锚点、滚动夹紧 |
+| `qa110.ps1 -Scenario minimal` | 6 | 0 | 480×320 最小窗口三档列数/间距 |
+| `qa110.ps1 -Scenario stress` | 20 | 0 | 300 条目快速 小→大→标准；确定到响应 264/238/232 ms；最终配置与重启 |
+| `qa110.ps1 -Scenario themes` | 3 | 0 | 经典深色、冰浅紫深色、冰果冻浅色设置面板选中态 |
+| `qa111.ps1 -Scenario motion` | 10 | 0 | 指示条滑动/缩放/无过冲/回稳/快速切换 |
+| `qa111.ps1 -Scenario panelkeys` | 8 | 0 | 更新面板 Esc / Enter 关闭与响应 |
+| `qa111.ps1 -Scenario icons` | 16 | 0 | 真实目标图标解码、尺寸、无旧缓存、低 alpha 边缘色相 |
+
+> 测试机桌面为 1920×1080 @ 96 DPI；125% / 150% / 200% 的缓存桶取值与设置面板工作区夹紧仍由核心断言/统一缩放覆盖，未做真机高 DPI 截图。

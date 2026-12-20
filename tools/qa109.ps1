@@ -221,10 +221,10 @@ if ($Scenario -eq "all" -or $Scenario -eq "dialogs") {
       Check ($settings -ne [IntPtr]::Zero) "$($t.name): settings panel opens"
       if ($settings -ne [IntPtr]::Zero) {
         Start-Sleep -Milliseconds 350
-        # 检查更新 slot: x 22..118, y 394..424 DIP in a 478 DIP wide panel.
+        # 检查更新 slot: x 22..118, y 426..456 DIP in a 478 DIP wide/tall panel.
         $sr = New-Object Qa109+RECT; [void][Qa109]::GetClientRect($settings, [ref]$sr)
         $s = $sr.Right / 478.0
-        $cx = [int]((22 + 48) * $s); $cy = [int]((394 + 15) * $s)
+        $cx = [int]((22 + 48) * $s); $cy = [int]((426 + 15) * $s)
         [Qa109]::PostLP($settings, 0x0200, 0, $cx, $cy); [Qa109]::PostLP($settings, 0x0201, 1, $cx, $cy); Start-Sleep -Milliseconds 100; [Qa109]::PostLP($settings, 0x0202, 0, $cx, $cy)
         $panel = [Qa109]::WaitClass($procId, "Gyp.UpdatePanel", 4000)
         Check ($panel -ne [IntPtr]::Zero) "$($t.name): update panel opens from 检查更新"
@@ -236,7 +236,9 @@ if ($Scenario -eq "all" -or $Scenario -eq "dialogs") {
             $n = Colorful ("qa109-update-light.png") ([int]($ur.Right / 2 - 45)) 40 90 80 10
             Check ($n -gt 40) "update panel draws the layered-glass mark ($n chromatic pixels in the header mark area)"
           }
-          [Qa109]::Post($panel, 0x0100, 0x1B, 0); Start-Sleep -Milliseconds 350
+          # Esc is handled through IsDialogMessageW -> WM_COMMAND IDCANCEL.
+          [Qa109]::Post($panel, 0x0100, 0x1B, 0)
+          Check ([Qa109]::WaitGone($panel, 1500)) "$($t.name): Esc closes the update panel"
           Check ([Qa109]::IsWindowVisible($h)) "main window still visible after closing the update panel"
         }
       }

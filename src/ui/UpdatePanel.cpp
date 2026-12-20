@@ -761,6 +761,15 @@ LRESULT CALLBACK PanelProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_KEYDOWN:
         if (wParam == VK_ESCAPE || wParam == VK_RETURN) g_state.done = true;
         return 0;
+    // The modal loop pumps through IsDialogMessageW, which turns Esc/Enter into
+    // WM_COMMAND IDCANCEL/IDOK before WM_KEYDOWN ever reaches us. Without this
+    // branch the panel ignored both keys (Esc could not dismiss 检查更新).
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDOK || LOWORD(wParam) == IDCANCEL) {
+            g_state.done = true;
+            return 0;
+        }
+        break;
     case kMsgResult: {
         std::unique_ptr<Result> result(reinterpret_cast<Result*>(lParam));
         if (!result) return 0;

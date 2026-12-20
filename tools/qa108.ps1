@@ -177,7 +177,7 @@ function Shot([string]$name) {
 function Read-Json([string]$dir) { return (Get-Content (Join-Path $dir "data.json") -Raw -Encoding UTF8 | ConvertFrom-Json) }
 function Dialog-Check([string]$dir, [string]$tag) {
   # close the TaskDialog that EnsureWritable raises and record that it appeared
-  $dlg = [Qa]::WaitClass([uint32]$script:proc.Id, "#32770", 2000)
+  $dlg = [Qa]::WaitClass([uint32]$script:proc.Id, "#32770", 3500)
   Check ($dlg -ne [IntPtr]::Zero) "$tag shows a dialog"
   if ($dlg -ne [IntPtr]::Zero) { [Qa]::Post($dlg, 0x0010, 0, 0); [void][Qa]::WaitGone($dlg, 1500); Start-Sleep -Milliseconds 150 }
 }
@@ -230,8 +230,13 @@ function Scenario-Drag {
   Shot "qa108-drag-outside.png"
 
   Drag 176 100 376 100   # first item onto the third slot (valid)
-  Start-Sleep -Milliseconds 1100
-  $names2 = (Read-Json $dir).categories[0].items | ForEach-Object { $_.id }
+  # The drop commits through the normal debounced save worker; poll briefly so a
+  # busy CPU cannot make the fixed sleep read the pre-drop snapshot.
+  $deadline = (Get-Date).AddMilliseconds(2600)
+  do {
+    Start-Sleep -Milliseconds 120
+    $names2 = (Read-Json $dir).categories[0].items | ForEach-Object { $_.id }
+  } while (($names2[0] -ne "i2" -or $names2[2] -ne "i1") -and (Get-Date) -lt $deadline)
   Check ($names2[0] -eq "i2" -and $names2[2] -eq "i1") ("valid grid drop reorders (now {0},{1},{2},{3})" -f $names2[0],$names2[1],$names2[2],$names2[3])
 
   Drag 176 100 376 100 -Esc

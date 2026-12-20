@@ -348,9 +348,9 @@ if ($Scenario -eq "settings") {
   Check ($updatePanel -ne [IntPtr]::Zero) "the control reached after Tab is 检查更新 (update panel opens)"
   if ($updatePanel -ne [IntPtr]::Zero) {
     Start-Sleep -Milliseconds 300
-    # The update panel is a dialog-style loop; WM_CLOSE closes it deterministically.
-    [Qa110]::Post($updatePanel, 0x0010, 0, 0)
-    Check ([Qa110]::WaitGone($updatePanel, 2000)) "update panel closes after checking Tab navigation"
+    # Esc must dismiss the update panel too (IsDialogMessageW -> WM_COMMAND IDCANCEL).
+    Send-Key $updatePanel 0x1B
+    Check ([Qa110]::WaitGone($updatePanel, 2000)) "Esc closes the update panel opened via Tab navigation"
   }
   Start-Sleep -Milliseconds 700
   Check ((Read-Data $dir).settings.shortcutIconSize -eq "small") "OK persists the keyboard-chosen tier as small"

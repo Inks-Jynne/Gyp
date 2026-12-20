@@ -686,6 +686,13 @@ void TestShortcutIconSizeSetting() {
         CHECK(loaded.Categories().size() == 1 && loaded.Categories()[0].name == L"KEEP");
     }
 
+    // Cache generation suffix: icon PNGs written by 1.0.10 and earlier were
+    // decoded as premultiplied and carried white halos. The v2 filename keeps
+    // upgraded installs from ever serving those stale images again.
+    const std::wstring cachePath = tb::paths::IconCachePath(L"i7", 48);
+    CHECK(cachePath.rfind(tb::paths::IconsDir(), 0) == 0);
+    CHECK(cachePath.find(L"i7@48.v2.png") != std::wstring::npos);
+
     ClearDir(TempRoot());
     ::SetEnvironmentVariableW(L"GYP_DATA_DIR", nullptr);
 }
